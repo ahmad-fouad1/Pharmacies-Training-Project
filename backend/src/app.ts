@@ -1,0 +1,83 @@
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+
+import { env } from "./config/env";
+import { notFound, errorHandler } from "./middleware/error";
+import { assignmentRouter, meRouter } from "./modules/assignments/assignment.routes";
+import { authRouter } from "./modules/auth/auth.routes";
+import { accountRequestRouter } from "./modules/account-requests/account-request.routes";
+import { courseRouter } from "./modules/courses/course.routes";
+import { questionRouter } from "./modules/courses/question.routes";
+import { pathRouter } from "./modules/learning-paths/path.routes";
+import { referenceRouter } from "./modules/reference-data/reference.routes";
+import {
+  MAX_IMAGES_PER_SUBMISSION,
+} from "./modules/submissions/submission.schemas";
+import {
+  meSubmissionRouter,
+  submissionRouter,
+} from "./modules/submissions/submission.routes";
+import { studentRouter } from "./modules/students/student.routes";
+import { userRouter } from "./modules/users/user.routes";
+
+export const app = express();
+
+app.disable("x-powered-by");
+app.use(helmet());
+app.use(
+  cors({
+    origin: env.CORS_ORIGIN.split(",").map((value) => value.trim()),
+    credentials: true,
+  }),
+);
+
+// Student submissions carry base64 attachments, so this one path needs a much
+// larger body limit than the global 1mb. Mounted before the global parser:
+// body-parser skips re-parsing once req._body is set.
+const submissionBodyLimit =
+  Math.ceil(
+    (((MAX_IMAGES_PER_SUBMISSION + 1) * env.MAX_ATTACHMENT_BYTES) * 4) / 3,
+  ) +
+  1024 * 1024;
+app.use(
+  "/api/v1/me/assignments/:id/submissions",
+  express.json({ limit: submissionBodyLimit }),
+);
+
+app.use(express.json({ limit: "1mb" }));
+app.use(
+  rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: true,
+    legacyHeaders: false,
+  }),
+);
+
+app.get("/health", (_req, res) =>
+  res.status(200).json({
+    status: "ok",
+    service: "company-training-backend",
+    timestamp: new Date().toISOString(),
+  }),
+);
+
+// Account creation and authentication are public; learning content management
+// is administrator-only and mounted behind the role guard inside each router.
+app.use("/api/v1/users", userRouter);
+app.use("/api/v1/auth", authRouter);
+app.use("/api/v1/courses", courseRouter);
+app.use("/api/v1/courses", questionRouter);
+app.use("/api/v1/learning-paths", pathRouter);
+app.use("/api/v1/assignments", assignmentRouter);
+app.use("/api/v1/me", meRouter);
+app.use("/api/v1/submissions", submissionRouter);
+app.use("/api/v1/me", meSubmissionRouter);
+app.use("/api/v1/students", studentRouter);
+app.use("/api/v1/account-requests", accountRequestRouter);
+app.use("/api/v1/reference-data", referenceRouter);
+
+app.use(notFound);
+app.use(errorHandler);

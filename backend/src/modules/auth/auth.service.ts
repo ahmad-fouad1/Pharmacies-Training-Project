@@ -1,0 +1,309 @@
+import { randomUUID } from "node:crypto";
+
+import { Prisma } from "@prisma/client";
+import { env } from "../../config/env";
+import { signAccessToken } from "../../lib/jwt";
+import { buildFrontendUrl, escapeHtml, sendEmail } from "../../lib/mailer";
+import { hashPassword, verifyPassword } from "../../lib/password";
+import { createSecureToken, hashToken } from "../../lib/tokens";
+import { prisma } from "../../lib/prisma";
+import { toApiRole } from "../../lib/roles";
+import { AppError } from "../../middleware/error";
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function requiredString(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+}
+
+/** bcrypt hash of a random placeholder; only ever compared against, never used to log in. */
+const DUMMY_PASSWORD_HASH =
+  "$2b$12$rnmH87QB3Sh659ChzFIEEuMdZ8g/zmO4gn/Tdxld6T/4Clw8oknoG";
+
+export async function login(input: unknown) {
+  if (!isObject(input)) {
+    throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
+  }
+
+  const phone = requiredString(input.phone);
+  const email = requiredString(input.email).toLowerCase();
+  const password = typeof input.password === "string" ? input.password : "";
+
+  if ((!phone && !email) || (phone && email) || !password) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Provide either phone or email together with password.",
+    );
+  }
+
+  if (phone && !/^0\d{10}$/.test(phone)) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Phone number must contain exactly 11 digits and start with 0.",
+    );
+  }
+
+  if (email && !isValidEmail(email)) {
+    throw new AppError(400, "VALIDATION_ERROR", "A valid email address is required.");
+  }
+
+  const user = phone
+    ? await prisma.user.findUnique({ where: { phone } })
+    : await prisma.user.findFirst({ where: { email } });
+
+  // Always run a bcrypt comparison. Skipping it for unknown accounts would make
+  // those responses measurably faster and leak which phone numbers are registered.
+  const passwordMatches = await verifyPassword(
+    password,
+    user?.passwordHash ?? DUMMY_PASSWORD_HASH,
+  );
+
+  // Keep the failure message generic so account existence is not exposed.
+  if (!user || !passwordMatches) {
+    throw new AppError(401, "INVALID_CREDENTIALS", "Invalid login credentials.");
+  }
+
+  if (user.status !== "ACTIVE") {
+    throw new AppError(
+      403,
+      "ACCOUNT_NOT_ACTIVE",
+      user.status === "SUSPENDED"
+        ? "This account is suspended."
+        : "This account is awaiting administrator activation.",
+    );
+  }
+
+  const role = toApiRole(user.role);
+  const accessToken = signAccessToken({ sub: user.id, role });
+
+  return {
+    accessToken,
+    tokenType: "Bearer",
+    expiresIn: env.JWT_EXPIRES_IN,
+    user: {
+      id: user.id,
+      name: user.name,
+      phone: user.phone,
+      email: user.email,
+      gender: user.gender,
+      role,
+      status: user.status,
+      branchId: user.branchId,
+      jobId: user.jobId,
+    },
+  };
+}
+
+export async function getCurrentUser(userId: string) {
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: {
+      id: true,
+      name: true,
+      phone: true,
+      email: true,
+      gender: true,
+      role: true,
+      status: true,
+      branchId: true,
+      jobId: true,
+      createdAt: true,
+    },
+  });
+
+  if (!user || user.status !== "ACTIVE") {
+    throw new AppError(401, "UNAUTHORIZED", "User is inactive or no longer exists.");
+  }
+
+  return {
+    ...user,
+    role: toApiRole(user.role),
+  };
+}
+
+export async function forgotPassword(input: unknown) {
+  if (!isObject(input)) {
+    throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
+  }
+
+  const email = requiredString(input.email).toLowerCase();
+  if (!isValidEmail(email)) {
+    throw new AppError(400, "VALIDATION_ERROR", "A valid email address is required.");
+  }
+
+  const genericResponse = {
+    message: "If an active account exists for that email, a reset link will be sent.",
+  };
+
+  const user = await prisma.user.findFirst({
+    where: {
+      email,
+      status: "ACTIVE",
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+    },
+  });
+
+  if (!user?.email) return genericResponse;
+
+  // Invalidate previous outstanding reset tokens before issuing a new one.
+  await prisma.passwordResetToken.updateMany({
+    where: { userId: user.id, usedAt: null },
+    data: { usedAt: new Date() },
+  });
+
+  const generated = createSecureToken(30);
+  const tokenId = randomUUID();
+  await prisma.passwordResetToken.create({
+    data: {
+      id: tokenId,
+      userId: user.id,
+      tokenHash: generated.tokenHash,
+      expiresAt: generated.expiresAt,
+    },
+  });
+
+  const resetUrl = buildFrontendUrl("/reset-password", generated.rawToken);
+  const safeName = escapeHtml(user.name);
+  const safeUrl = escapeHtml(resetUrl);
+
+  try {
+    await sendEmail({
+      to: user.email,
+      subject: "Reset your password",
+      text: `Hello ${user.name},\n\nUse this link to reset your password within 30 minutes:\n${resetUrl}\n\nIf you did not request a password reset, ignore this email.`,
+      html: `
+        <p>Hello ${safeName},</p>
+        <p>Use the link below to reset your password within 30 minutes.</p>
+        <p><a href="${safeUrl}">Reset password</a></p>
+        <p>If you did not request a password reset, you can ignore this email.</p>
+      `,
+    });
+  } catch (error) {
+    await prisma.passwordResetToken.updateMany({
+      where: { id: tokenId, usedAt: null },
+      data: { usedAt: new Date() },
+    }).catch(() => undefined);
+    console.error("Password reset email could not be sent:", error);
+  }
+
+  return genericResponse;
+}
+
+export async function resetPassword(input: unknown) {
+  if (!isObject(input)) {
+    throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
+  }
+
+  const token = requiredString(input.token);
+  const password = typeof input.password === "string" ? input.password : "";
+  const confirmPassword =
+    typeof input.confirmPassword === "string" ? input.confirmPassword : "";
+
+  if (!token || !password || !confirmPassword) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "token, password and confirmPassword are required.",
+    );
+  }
+
+  if (password.length < 8 || password.length > 128) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Password must be between 8 and 128 characters long.",
+    );
+  }
+
+  if (password !== confirmPassword) {
+    throw new AppError(400, "PASSWORD_MISMATCH", "Passwords do not match.");
+  }
+
+  const now = new Date();
+  const tokenRecord = await prisma.passwordResetToken.findUnique({
+    where: { tokenHash: hashToken(token) },
+    select: {
+      id: true,
+      userId: true,
+      expiresAt: true,
+      usedAt: true,
+      user: { select: { status: true } },
+    },
+  });
+
+  if (!tokenRecord || tokenRecord.usedAt || tokenRecord.expiresAt <= now) {
+    throw new AppError(
+      410,
+      "RESET_TOKEN_INVALID_OR_EXPIRED",
+      "This password reset link is invalid, expired, or already used.",
+    );
+  }
+
+  if (tokenRecord.user.status !== "ACTIVE") {
+    throw new AppError(
+      410,
+      "RESET_TOKEN_INVALID_OR_EXPIRED",
+      "This password reset link is invalid, expired, or already used.",
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      const consume = await tx.passwordResetToken.updateMany({
+        where: {
+          id: tokenRecord.id,
+          usedAt: null,
+          expiresAt: { gt: now },
+        },
+        data: { usedAt: now },
+      });
+
+      if (consume.count !== 1) {
+        throw new AppError(
+          410,
+          "RESET_TOKEN_INVALID_OR_EXPIRED",
+          "This password reset link is invalid, expired, or already used.",
+        );
+      }
+
+      await tx.user.update({
+        where: { id: tokenRecord.userId },
+        data: { passwordHash },
+      });
+
+      // Invalidate any other reset links issued for the account.
+      await tx.passwordResetToken.updateMany({
+        where: {
+          userId: tokenRecord.userId,
+          usedAt: null,
+        },
+        data: { usedAt: now },
+      });
+    });
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2025"
+    ) {
+      throw new AppError(410, "RESET_TOKEN_INVALID_OR_EXPIRED", "Reset token is no longer valid.");
+    }
+    throw error;
+  }
+
+  return { message: "Password has been reset successfully." };
+}

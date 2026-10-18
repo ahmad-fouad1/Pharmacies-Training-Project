@@ -1,0 +1,2939 @@
+openapi: 3.0.3
+info:
+  title: Company Training Backend API
+  version: 0.3.0
+  description: >-
+    Generated from the final TypeScript/Express/Prisma implementation.
+
+    Base prefix: /api/v1 (GET /health sits outside the prefix).
+
+    Protected endpoints require a Bearer JWT (Authorization: Bearer &lt;accessToken&gt;).
+    Authorization has two roles: ADMIN and STUDENT. Student endpoints under /me
+    act only on the caller's own data.
+
+    Every error uses one envelope: {"error":{"code":"...","message":"..."}}
+    (see the Error schema). Every list endpoint accepts ?page= (default 1) and
+    ?pageSize= (default 20, max 100) and returns { <items>, meta }.
+
+    Rate limits: 120 requests/min per IP globally (429 when exceeded);
+    POST /api/v1/auth/login is limited to 10 requests/min.
+servers:
+  - url: http://localhost:4000
+    description: Local development
+tags:
+  - name: System
+  - name: Authentication
+  - name: Users
+  - name: Account Requests
+  - name: Reference Data
+  - name: Courses
+  - name: Questions
+  - name: Learning Paths
+  - name: Assignments
+  - name: Student
+  - name: Submissions
+  - name: Students
+security:
+  - BearerAuth: []
+paths:
+  /health:
+    get:
+      operationId: health
+      tags: [System]
+      summary: Health check
+      description: Service status and ISO timestamp. No authentication and no database lookup.
+      security: []
+      responses:
+        '200':
+          description: Service is healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status: { type: string, example: ok }
+                  service: { type: string, example: company-training-backend }
+                  timestamp: { type: string, format: date-time }
+                required: [status, service, timestamp]
+  /api/v1/users:
+    post:
+      operationId: registerStudent
+      tags: [Users]
+      summary: Register a student account
+      description: >-
+        Public. Files a student account request (status PENDING_APPROVAL) — no
+        user account is created yet. Every ACTIVE administrator with an email
+        address is notified with a link to the account-accepting page; the
+        notification never fails the registration (soft-fail).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 1 }
+                password: { type: string, minLength: 4 }
+                phone:
+                  type: string
+                  description: Exactly 11 digits starting with 0.
+                  pattern: '^0\d{10}$'
+                  example: '01012345678'
+                gender: { type: string, enum: [MALE, FEMALE] }
+                branchId: { type: string, description: Existing branch id. }
+                jobId: { type: string, description: Existing job id. }
+              required: [name, password, phone, gender, branchId, jobId]
+            example:
+              name: Student Name
+              password: '1234'
+              phone: '01012345678'
+              gender: MALE
+              branchId: brn_01
+              jobId: job_01
+      responses:
+        '201':
+          description: Request filed and administrators notified (best effort). No user account exists yet.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string }
+                  request: { $ref: '#/components/schemas/AccountRequestItem' }
+                  notification: { $ref: '#/components/schemas/NotificationResult' }
+                required: [message, request, notification]
+        '400':
+          description: VALIDATION_ERROR (name/phone/password/gender rules or missing ids).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: BRANCH_NOT_FOUND or JOB_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ACCOUNT_ALREADY_EXISTS (phone already used by an account or a pending request).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/account-requests:
+    get:
+      operationId: listAccountRequests
+      tags: [Account Requests]
+      summary: List account requests
+      description: >-
+        Admin only. Signup requests awaiting approval (or already handled),
+        oldest first, paginated.
+      parameters:
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [EMAIL_UNVERIFIED, PENDING_APPROVAL, REJECTED, INVITATION_SENT, COMPLETED]
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated account requests.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requests:
+                    type: array
+                    items: { $ref: '#/components/schemas/AccountRequestItem' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [requests, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/account-requests/{id}/approve:
+    post:
+      operationId: approveAccountRequest
+      tags: [Account Requests]
+      summary: Approve an account request
+      description: >-
+        Admin only. Creates an ACTIVE student account from the request (name,
+        phone, gender, branch, job and the password chosen at signup) and
+        deletes the request — in one transaction.
+      parameters:
+        - $ref: '#/components/parameters/pathId'
+      responses:
+        '201':
+          description: Account created and request deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/StudentAccount' }
+                required: [user]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: >-
+            ACCOUNT_REQUEST_NOT_FOUND, or BRANCH_NOT_FOUND / JOB_NOT_FOUND if
+            the referenced branch or job no longer exists.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: >-
+            ACCOUNT_REQUEST_NOT_PENDING (already approved or rejected) or
+            ACCOUNT_ALREADY_EXISTS (phone taken by an account meanwhile).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/auth/login:
+    post:
+      operationId: login
+      tags: [Authentication]
+      summary: Log in
+      description: >-
+        Public, limited to 10 requests/min per IP. Login is by phone number and
+        password only — an email key in the body is rejected. Only ACTIVE
+        accounts receive a token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                phone:
+                  type: string
+                  description: Exactly 11 digits starting with 0.
+                  pattern: '^0\d{10}$'
+                password: { type: string }
+              required: [phone, password]
+            example:
+              phone: '01000000001'
+              password: Admin123!
+      responses:
+        '200':
+          description: Login successful.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LoginResponse' }
+        '400':
+          description: VALIDATION_ERROR (missing password, missing/malformed phone, or an unexpected email key — login is phone-only).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401':
+          description: INVALID_CREDENTIALS (unknown identity or wrong password).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '403':
+          description: ACCOUNT_NOT_ACTIVE (INACTIVE or SUSPENDED account).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/auth/me:
+    get:
+      operationId: getCurrentUser
+      tags: [Authentication]
+      summary: Get current user
+      description: The database is checked on every request, so inactive users cannot keep using an old token.
+      responses:
+        '200':
+          description: Current user returned.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/AuthUser' }
+                required: [user]
+        '401':
+          description: UNAUTHORIZED — missing/invalid token, or the account is inactive or no longer exists.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/auth/forgot-password:
+    post:
+      operationId: forgotPassword
+      tags: [Authentication]
+      summary: Request password reset
+      description: >-
+        Public. The response is identical whether or not an ACTIVE account exists
+        for the email, so account existence is not disclosed. Reset links expire
+        after 30 minutes; issuing a new one invalidates previous tokens.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                email: { type: string, format: email }
+              required: [email]
+      responses:
+        '200':
+          description: Generic response, sent regardless of account existence.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string, example: 'If an active account exists for that email, a reset link will be sent.' }
+                required: [message]
+        '400':
+          description: VALIDATION_ERROR (missing/invalid email).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/auth/reset-password:
+    post:
+      operationId: resetPassword
+      tags: [Authentication]
+      summary: Reset password with an emailed token
+      description: Public. Tokens are single-use; using one also revokes outstanding tokens for the account.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                token: { type: string }
+                password: { type: string, minLength: 8, maxLength: 128 }
+                confirmPassword: { type: string, minLength: 8, maxLength: 128 }
+              required: [token, password, confirmPassword]
+      responses:
+        '200':
+          description: Password reset.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  message: { type: string, example: 'Password has been reset successfully.' }
+                required: [message]
+        '400':
+          description: VALIDATION_ERROR (missing fields) or PASSWORD_MISMATCH (password ≠ confirmPassword).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '410':
+          description: RESET_TOKEN_INVALID_OR_EXPIRED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/reference-data/branches:
+    get:
+      operationId: listBranches
+      tags: [Reference Data]
+      summary: List branches
+      description: Public on purpose (the signup form needs ids before any account exists). Ordered by name.
+      security: []
+      responses:
+        '200':
+          description: Branch list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  branches:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReferenceItem' }
+                required: [branches]
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/reference-data/jobs:
+    get:
+      operationId: listJobs
+      tags: [Reference Data]
+      summary: List jobs
+      description: Public on purpose (the signup form needs ids before any account exists). Ordered by name.
+      security: []
+      responses:
+        '200':
+          description: Job list.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: '#/components/schemas/ReferenceItem' }
+                required: [jobs]
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses:
+    post:
+      operationId: createCourse
+      tags: [Courses]
+      summary: Create a course
+      description: Admin only. Titles are unique.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseCreate' }
+            example:
+              title: Fire Safety
+              description: Evacuation and extinguisher basics
+              thumbnailUrl: 'https://cdn.example.com/fire.png'
+              videoUrl: 'https://www.youtube.com/watch?v=example'
+              videoDuration: 600
+              defaultDurationDays: 7
+              status: DRAFT
+      responses:
+        '201':
+          description: Course created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  course: { $ref: '#/components/schemas/Course' }
+                required: [course]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: DUPLICATE_RESOURCE (title already exists).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    get:
+      operationId: listCourses
+      tags: [Courses]
+      summary: List courses
+      description: Admin only. Ordered by createdAt desc.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+        - name: search
+          in: query
+          description: Case-insensitive title match.
+          schema: { type: string, maxLength: 120 }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated courses with assignment counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  courses:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Course'
+                        - type: object
+                          properties:
+                            assignmentCount: { type: integer }
+                          required: [assignmentCount]
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [courses, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/{id}:
+    parameters:
+      - $ref: '#/components/parameters/courseId'
+    get:
+      operationId: getCourse
+      tags: [Courses]
+      summary: Get course detail
+      description: Admin only. Adds learning-path listings and aggregate stats.
+      responses:
+        '200':
+          description: Course detail.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  course: { $ref: '#/components/schemas/CourseDetail' }
+                required: [course]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    patch:
+      operationId: updateCourse
+      tags: [Courses]
+      summary: Update a course
+      description: >-
+        Admin only. Any subset of the create fields, at least one key. Status
+        changes are unrestricted (an admin may deliberately unpublish).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CourseUpdate' }
+      responses:
+        '200':
+          description: Updated course.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  course: { $ref: '#/components/schemas/Course' }
+                required: [course]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: DUPLICATE_RESOURCE (title conflicts with another course).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteCourse
+      tags: [Courses]
+      summary: Delete a course
+      description: >-
+        Admin only. Hard-deletes only DRAFT courses with no assignments,
+        submissions, answered questions, or learning-path listings — otherwise
+        409 naming every blocker. Archive (status ARCHIVED) instead.
+      responses:
+        '204':
+          description: Deleted.
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: COURSE_NOT_DELETABLE (not DRAFT or still referenced).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/{id}/assigned-users:
+    get:
+      operationId: getCourseAssignedUsers
+      tags: [Courses]
+      summary: Users already assigned to a course
+      description: >-
+        Admin only. Returns the ids of every user holding a non-CANCELLED
+        assignment to this course, so the assign dialog can offer only students
+        who are not on the course yet.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Assigned user ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userIds]
+                properties:
+                  userIds:
+                    type: array
+                    items: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/assignby:
+    post:
+      operationId: assignCourseByFilters
+      tags: [Courses]
+      summary: Assign a course by profile filters
+      description: >-
+        Admin only. Bulk-assigns one course to every ACTIVE student matching
+        the filters — AND across filter types, OR within each name list, names
+        matched case-insensitively. Per student: a course owned by an active
+        learning path is a CONFLICT (the owning path is named), an open or
+        completed direct assignment is left UNCHANGED, a cancelled one is
+        REVIVED with the new schedule and a cleared path link, otherwise a
+        NOT_STARTED assignment is created.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                courseId: { type: string }
+                gender: { type: string, enum: [MALE, FEMALE] }
+                jobNames:
+                  type: array
+                  items: { type: string }
+                  description: 1–50 job names; at least one filter overall is required.
+                branchNames:
+                  type: array
+                  items: { type: string }
+                  description: 1–50 branch names.
+                startDate:
+                  type: string
+                  format: date
+                  description: Defaults to today (UTC).
+                durationDays: { type: integer, minimum: 1, maximum: 365 }
+                dueDate:
+                  type: string
+                  format: date
+                  description: Mutually exclusive with durationDays.
+              required: [courseId]
+            example:
+              courseId: crs_01
+              gender: MALE
+              jobNames: [Pharmacist]
+              branchNames: [Escot]
+              durationDays: 7
+      responses:
+        '200':
+          description: >-
+            Per-user outcomes; summary counts always add up to matchedUsers.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  course: { $ref: '#/components/schemas/ReferenceItem' }
+                  filters:
+                    type: object
+                    properties:
+                      gender:
+                        type: string
+                        enum: [MALE, FEMALE]
+                        nullable: true
+                      jobNames:
+                        type: array
+                        items: { type: string }
+                      branchNames:
+                        type: array
+                        items: { type: string }
+                    required: [gender, jobNames, branchNames]
+                  matchedUsers: { type: integer, example: 12 }
+                  summary:
+                    type: object
+                    properties:
+                      assigned: { type: integer }
+                      revived: { type: integer }
+                      unchanged: { type: integer }
+                      conflicts: { type: integer }
+                    required: [assigned, revived, unchanged, conflicts]
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        userId: { type: string }
+                        name: { type: string }
+                        outcome:
+                          type: string
+                          enum: [ASSIGNED, REVIVED, UNCHANGED, CONFLICT]
+                        startDate: { type: string, format: date }
+                        dueDate: { type: string, format: date }
+                        pathId: { type: string }
+                        pathName: { type: string, nullable: true }
+                      required: [userId, name, outcome]
+                required: [course, filters, matchedUsers, summary, users]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND, or FILTER_NOT_FOUND for unknown job/branch names.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/{courseId}/questions:
+    parameters:
+      - $ref: '#/components/parameters/courseId'
+    post:
+      operationId: createQuestion
+      tags: [Questions]
+      summary: Create a course question
+      description: Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuestionCreate' }
+            example:
+              questionText: Which extinguisher for electrical fires?
+              choices: [Water, CO2, Foam]
+              trueAnswer: CO2
+              checkpoint: 1
+              isActive: true
+      responses:
+        '201':
+          description: Question created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  question: { $ref: '#/components/schemas/Question' }
+                required: [question]
+        '400':
+          description: VALIDATION_ERROR (duplicate choices, trueAnswer not among the choices, field ranges).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    get:
+      operationId: listQuestions
+      tags: [Questions]
+      summary: List course questions
+      description: Admin only. Ordered by checkpoint asc, then createdAt asc.
+      parameters:
+        - name: checkpoint
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
+        - name: isActive
+          in: query
+          schema: { type: string, enum: ['true', 'false'] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated questions with submission counts.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  questions:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/Question'
+                        - type: object
+                          properties:
+                            submissionCount: { type: integer }
+                          required: [submissionCount]
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [questions, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/{courseId}/questions/{questionId}:
+    parameters:
+      - $ref: '#/components/parameters/courseId'
+      - $ref: '#/components/parameters/questionId'
+    patch:
+      operationId: updateQuestion
+      tags: [Questions]
+      summary: Update a course question
+      description: >-
+        Admin only. Any subset of the create fields, at least one key. Once any
+        student has answered the question, choices and trueAnswer are frozen
+        (409) — retire with isActive:false and add a replacement. questionText,
+        checkpoint and isActive stay editable.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/QuestionUpdate' }
+      responses:
+        '200':
+          description: Updated question.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  question: { $ref: '#/components/schemas/Question' }
+                required: [question]
+        '400':
+          description: VALIDATION_ERROR (merged choices/trueAnswer invalid).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: QUESTION_NOT_FOUND (also when the question belongs to another course).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: QUESTION_ALREADY_ANSWERED (choices/trueAnswer frozen).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteQuestion
+      tags: [Questions]
+      summary: Delete a course question
+      description: Admin only. Blocked once the question has student answers.
+      responses:
+        '204':
+          description: Deleted.
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: QUESTION_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: QUESTION_NOT_DELETABLE (answered — retire with isActive:false instead).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths:
+    post:
+      operationId: createLearningPath
+      tags: [Learning Paths]
+      summary: Create a learning path
+      description: Admin only. Names are unique.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 3, maxLength: 120 }
+              required: [name]
+            example:
+              name: Onboarding
+      responses:
+        '201':
+          description: Learning path created (courseCount 0).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  learningPath: { $ref: '#/components/schemas/LearningPathSummary' }
+                required: [learningPath]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409':
+          description: DUPLICATE_RESOURCE (name already exists).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    get:
+      operationId: listLearningPaths
+      tags: [Learning Paths]
+      summary: List learning paths
+      description: Admin only. Ordered by name asc.
+      parameters:
+        - name: search
+          in: query
+          description: Case-insensitive name match.
+          schema: { type: string, maxLength: 120 }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated learning paths.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  learningPaths:
+                    type: array
+                    items: { $ref: '#/components/schemas/LearningPathSummary' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [learningPaths, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/{id}:
+    parameters:
+      - $ref: '#/components/parameters/pathId'
+    get:
+      operationId: getLearningPath
+      tags: [Learning Paths]
+      summary: Get learning path detail
+      description: Admin only. Ordered courses with per-course duration overrides and aggregate stats.
+      responses:
+        '200':
+          description: Learning path with ordered courses.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  learningPath: { $ref: '#/components/schemas/LearningPathDetail' }
+                required: [learningPath]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    patch:
+      operationId: renameLearningPath
+      tags: [Learning Paths]
+      summary: Rename a learning path
+      description: Admin only.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 3, maxLength: 120 }
+              required: [name]
+      responses:
+        '200':
+          description: Renamed learning path.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  learningPath: { $ref: '#/components/schemas/LearningPathSummary' }
+                required: [learningPath]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: DUPLICATE_RESOURCE (name already exists).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteLearningPath
+      tags: [Learning Paths]
+      summary: Delete a learning path
+      description: Admin only. Blocked while students are actively assigned.
+      responses:
+        '204':
+          description: Deleted.
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: LEARNING_PATH_IN_USE (active student assignments exist).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/{id}/assigned-users:
+    parameters:
+      - $ref: '#/components/parameters/pathId'
+    get:
+      operationId: getLearningPathAssignedUsers
+      tags: [Learning Paths]
+      summary: Users already assigned to a learning path
+      description: >-
+        Admin only. Returns every user with a user_learning_path row for this
+        path. Membership rows carry no status, so unlike the course equivalent
+        there is nothing to exclude — a removed student is simply no longer a row.
+      responses:
+        '200':
+          description: Assigned user ids.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userIds]
+                properties:
+                  userIds:
+                    type: array
+                    items: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/{id}/courses:
+    parameters:
+      - $ref: '#/components/parameters/pathId'
+    put:
+      operationId: setLearningPathCourses
+      tags: [Learning Paths]
+      summary: Replace the course list (atomic reorder)
+      description: >-
+        Admin only. The body is the complete ordered list (max 50, unique
+        courseIds). Omit durationDays to keep the current override, null clears
+        it, a number sets it (1–365). Removed courses are stamped with
+        learning_path_course_removed_at and their students' open assignments are
+        cancelled. The whole change is one transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                courses:
+                  type: array
+                  maxItems: 50
+                  items:
+                    type: object
+                    properties:
+                      courseId: { type: string }
+                      durationDays:
+                        type: integer
+                        nullable: true
+                        minimum: 1
+                        maximum: 365
+                        description: Omit = keep, null = clear, number = set.
+                    required: [courseId]
+              required: [courses]
+            example:
+              courses:
+                - { courseId: crs_01, durationDays: 10 }
+                - { courseId: crs_02, durationDays: null }
+      responses:
+        '200':
+          description: New order applied; changes counted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  learningPath:
+                    type: object
+                    properties:
+                      id: { type: string }
+                      name: { type: string }
+                      courses:
+                        type: array
+                        items: { $ref: '#/components/schemas/OrderedPathCourse' }
+                    required: [id, name, courses]
+                  changes: { $ref: '#/components/schemas/SetCoursesChanges' }
+                required: [learningPath, changes]
+        '400':
+          description: VALIDATION_ERROR (duplicate courseIds) or COURSE_NOT_FOUND (unknown course ids are listed in the message).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/{id}/assign:
+    parameters:
+      - $ref: '#/components/parameters/pathId'
+    post:
+      operationId: assignLearningPath
+      tags: [Learning Paths]
+      summary: Assign the path to explicit students
+      description: >-
+        Admin only. Max 100 unique userIds. Existing course assignments are never
+        duplicated or reset: non-cancelled ones are re-linked to the path (status
+        and dates kept), cancelled ones are revived with a fresh schedule, and a
+        course already owned by another path is skipped and reported. Each
+        student is processed in its own transaction.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignPathRequest' }
+      responses:
+        '200':
+          description: Assignment plan executed; per-user and per-course outcomes returned.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssignResponse' }
+        '400':
+          description: VALIDATION_ERROR or USER_NOT_FOUND (unknown user ids listed in the message).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: PATH_HAS_NO_COURSES.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/assignby:
+    post:
+      operationId: assignLearningPathByFilters
+      tags: [Learning Paths]
+      summary: Assign the path by profile filters
+      description: >-
+        Admin only. Targets every ACTIVE STUDENT matching the filters. Filter
+        types combine with AND (gender AND jobs AND branches); values inside
+        jobNames/branchNames combine with OR. Names match case-insensitively and
+        must all exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignByRequest' }
+      responses:
+        '200':
+          description: Matched users assigned; same summary as the explicit assign.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AssignByResponse' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND or FILTER_NOT_FOUND (a job/branch name matched nothing).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: PATH_HAS_NO_COURSES.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/assignments:
+    post:
+      operationId: createAssignment
+      tags: [Assignments]
+      summary: Assign a course directly
+      description: >-
+        Admin only. Provide durationDays (1–365, defaults to the course's
+        defaultDurationDays) or dueDate — never both. startDate defaults to today
+        (UTC); dueDate = start + duration − 1. A course actively owned by a
+        learning path is rejected; assign the path instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignmentCreate' }
+            example:
+              userId: usr_01
+              courseId: crs_01
+              durationDays: 10
+              startDate: '2026-10-15'
+      responses:
+        '201':
+          description: Assignment created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment: { $ref: '#/components/schemas/AdminAssignment' }
+                required: [assignment]
+        '400':
+          description: VALIDATION_ERROR or USER_NOT_FOUND (unknown userId, HTTP 400).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_ALREADY_OPEN or COURSE_IN_LEARNING_PATH (names the owning path).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    get:
+      operationId: listAssignments
+      tags: [Assignments]
+      summary: List assignments
+      description: Admin only. Ordered by dueDate asc.
+      parameters:
+        - name: userId
+          in: query
+          schema: { type: string }
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        - name: overdue
+          in: query
+          description: 'true → only open assignments past their due day; false → excludes them.'
+          schema: { type: string, enum: ['true', 'false'] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated assignments.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignments:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminAssignment' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [assignments, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/assignments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    get:
+      operationId: getAssignment
+      tags: [Assignments]
+      summary: Get assignment detail
+      description: Admin only. Adds question progress (overall and per checkpoint) and the course-submission summary.
+      responses:
+        '200':
+          description: Assignment with progress and submission state.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment:
+                    allOf:
+                      - $ref: '#/components/schemas/AdminAssignment'
+                      - type: object
+                        properties:
+                          progress: { $ref: '#/components/schemas/DetailedProgress' }
+                          submission: { $ref: '#/components/schemas/SubmissionSummary' }
+                        required: [progress, submission]
+                required: [assignment]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    patch:
+      operationId: updateAssignment
+      tags: [Assignments]
+      summary: Update assignment status and/or schedule
+      description: >-
+        Admin only. Status transitions: NOT_STARTED → IN_PROGRESS|CANCELLED,
+        IN_PROGRESS → COMPLETED|CANCELLED, COMPLETED is final,
+        CANCELLED → NOT_STARTED (re-open clears startedAt/completedAt). Schedule
+        edits (startDate/durationDays/dueDate) are allowed only while
+        NOT_STARTED. There is no DELETE — cancel instead.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssignmentUpdate' }
+      responses:
+        '200':
+          description: Updated assignment (detail shape, incl. progress and submission).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment:
+                    allOf:
+                      - $ref: '#/components/schemas/AdminAssignment'
+                      - type: object
+                        properties:
+                          progress: { $ref: '#/components/schemas/DetailedProgress' }
+                          submission: { $ref: '#/components/schemas/SubmissionSummary' }
+                        required: [progress, submission]
+                required: [assignment]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: INVALID_STATUS_TRANSITION or SCHEDULE_LOCKED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments:
+    get:
+      operationId: listMyAssignments
+      tags: [Student]
+      summary: List my assignments
+      description: Authenticated student; own data only. Ordered by dueDate asc. Each row carries a per-course question-progress summary.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated assignments with progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignments:
+                    type: array
+                    items:
+                      allOf:
+                        - $ref: '#/components/schemas/StudentAssignment'
+                        - type: object
+                          properties:
+                            progress: { $ref: '#/components/schemas/ProgressSummary' }
+                          required: [progress]
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [assignments, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    get:
+      operationId: getMyAssignment
+      tags: [Student]
+      summary: Get my assignment detail
+      description: Foreign or unknown ids return 404 ASSIGNMENT_NOT_FOUND (no existence leak).
+      responses:
+        '200':
+          description: Assignment with detailed progress and submission summary.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment:
+                    allOf:
+                      - $ref: '#/components/schemas/StudentAssignment'
+                      - type: object
+                        properties:
+                          progress: { $ref: '#/components/schemas/DetailedProgress' }
+                          submission: { $ref: '#/components/schemas/SubmissionSummary' }
+                        required: [progress, submission]
+                required: [assignment]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    post:
+      operationId: startMyAssignment
+      tags: [Student]
+      summary: Start my assignment
+      description: >-
+        Idempotent while IN_PROGRESS (returns the current detail). Only
+        NOT_STARTED assignments can start, and the course must be PUBLISHED.
+      responses:
+        '200':
+          description: Assignment detail after starting.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment:
+                    allOf:
+                      - $ref: '#/components/schemas/StudentAssignment'
+                      - type: object
+                        properties:
+                          progress: { $ref: '#/components/schemas/DetailedProgress' }
+                          submission: { $ref: '#/components/schemas/SubmissionSummary' }
+                        required: [progress, submission]
+                required: [assignment]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_NOT_STARTABLE or COURSE_NOT_AVAILABLE.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/questions:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    get:
+      operationId: listMyAssignmentQuestions
+      tags: [Student]
+      summary: List the course questions with my answers
+      description: >-
+        Active questions only (optionally one checkpoint), ordered by checkpoint.
+        trueAnswer is never exposed. Viewing is allowed in any assignment status.
+        Unpaginated — the client needs the full set in one response.
+      parameters:
+        - name: checkpoint
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50 }
+      responses:
+        '200':
+          description: Questions with the caller's answers.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StudentQuestions' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/questions/{questionId}/answer:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+      - $ref: '#/components/parameters/questionId'
+    post:
+      operationId: answerQuestion
+      tags: [Student]
+      summary: Answer (or re-answer) a question
+      description: >-
+        Gates, in order: assignment must be yours (404), status must be
+        IN_PROGRESS (409), the course submission must not be reviewed yet
+        (409 ANSWERS_LOCKED), the question must be active and belong to the
+        course (404), and selectedAnswer must match one of the choices (400).
+        The answer is upserted (one attempt per question — re-answering
+        overwrites and regrades) and fresh progress is returned.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                selectedAnswer: { type: string, minLength: 1, maxLength: 200 }
+              required: [selectedAnswer]
+            example:
+              selectedAnswer: CO2
+      responses:
+        '200':
+          description: Answer stored/updated with recomputed progress.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  myAnswer: { $ref: '#/components/schemas/MyAnswer' }
+                  progress: { $ref: '#/components/schemas/DetailedProgress' }
+                required: [myAnswer, progress]
+        '400':
+          description: VALIDATION_ERROR or INVALID_ANSWER (not one of the choices).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND or QUESTION_NOT_AVAILABLE (inactive / another course).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_NOT_IN_PROGRESS or ANSWERS_LOCKED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/dashboard:
+    get:
+      operationId: getMyDashboard
+      tags: [Student]
+      summary: My dashboard
+      description: Assignment counters plus per-learning-path buckets. dueSoon counts open, not-overdue assignments due within 7 days.
+      responses:
+        '200':
+          description: Dashboard summary.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Dashboard' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/submissions:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    post:
+      operationId: submitMyAssignment
+      tags: [Student]
+      summary: Submit course work (full replace)
+      description: >-
+        One submission per student per course; the body is the complete set of
+        files (full replace on resubmit → 200, first submit → 201). Rules: at
+        least one file, at most 10 images, at most one voice recording; each
+        file is capped at MAX_ATTACHMENT_BYTES (default 10 MB) after base64
+        decoding; image mime must be image/* (SVG rejected), voice must be
+        audio/*; durationSeconds is allowed only for voice. Allowed only while
+        the assignment is IN_PROGRESS and the submission is not reviewed.
+        The route's JSON body limit scales with MAX_ATTACHMENT_BYTES (413 beyond it).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SubmissionCreate' }
+      responses:
+        '200':
+          description: Submission replaced.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission: { $ref: '#/components/schemas/Submission' }
+                required: [submission]
+        '201':
+          description: Submission created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission: { $ref: '#/components/schemas/Submission' }
+                required: [submission]
+        '400':
+          description: VALIDATION_ERROR (attachment rules) or ATTACHMENT_TOO_LARGE (decoded size).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_NOT_IN_PROGRESS or SUBMISSION_ALREADY_REVIEWED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '413':
+          description: PAYLOAD_TOO_LARGE (JSON body above the route limit).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/submissions/attachments/{attachmentId}:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+      - $ref: '#/components/parameters/attachmentId'
+    delete:
+      operationId: deleteMySubmissionAttachment
+      tags: [Student]
+      summary: Remove one attachment
+      description: >-
+        Removes the file and refreshes submittedAt. Deleting the last file
+        deletes the empty submission and returns { submission: null }. Same
+        gates as submitting (IN_PROGRESS, not reviewed).
+      responses:
+        '200':
+          description: Remaining submission (or null when the submission became empty and was deleted).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission:
+                    nullable: true
+                    allOf: [{ $ref: '#/components/schemas/Submission' }]
+                required: [submission]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND or ATTACHMENT_NOT_FOUND (id not part of this submission).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_NOT_IN_PROGRESS or SUBMISSION_ALREADY_REVIEWED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/submissions:
+    get:
+      operationId: listSubmissions
+      tags: [Submissions]
+      summary: List course submissions (review queue)
+      description: Admin only. Ordered by submittedAt asc. Attachment metadata only — never bytes.
+      parameters:
+        - name: status
+          in: query
+          schema: { type: string, enum: [NOT_REVIEWED, REVIEWED] }
+        - name: courseId
+          in: query
+          schema: { type: string }
+        - name: userId
+          in: query
+          schema: { type: string }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated review queue.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submissions:
+                    type: array
+                    items: { $ref: '#/components/schemas/SubmissionListItem' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [submissions, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/submissions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/submissionId'
+    get:
+      operationId: getSubmission
+      tags: [Submissions]
+      summary: Get a submission
+      description: Admin only. The submission object (with student and course) is returned at the top level — no { submission } wrapper.
+      responses:
+        '200':
+          description: Submission detail.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SubmissionDetail' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: SUBMISSION_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/submissions/{id}/attachments/{attachmentId}/preview:
+    parameters:
+      - $ref: '#/components/parameters/submissionId'
+      - $ref: '#/components/parameters/attachmentId'
+    get:
+      operationId: previewSubmissionAttachment
+      tags: [Submissions]
+      summary: Stream an attachment inline
+      description: >-
+        Admin only. Serves the raw bytes with Content-Disposition: inline so the
+        browser renders images / plays audio. Supports HTTP Range requests for
+        seeking (Accept-Ranges: bytes). Hardened with X-Content-Type-Options:
+        nosniff, a sandbox CSP, and private no-store caching.
+      responses:
+        '200':
+          description: Full attachment bytes.
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+        '206':
+          description: Partial content for a valid Range header (Content-Range included).
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: SUBMISSION_NOT_FOUND or ATTACHMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '416':
+          description: 'Unsatisfiable Range header (Content-Range: bytes */total).'
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/submissions/{id}/review:
+    parameters:
+      - $ref: '#/components/parameters/submissionId'
+    post:
+      operationId: reviewSubmission
+      tags: [Submissions]
+      summary: Review a submission
+      description: >-
+        Admin only. First review → 201; re-reviewing updates the grade/note in
+        place → 200 (no unlock of the student's answers or files). Reviewing
+        sets the submission to REVIEWED, which locks the student's answers and
+        attachments.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ReviewCreate' }
+            example:
+              grade: 88.5
+              textReview: Good practical photos; audio needs more detail.
+      responses:
+        '200':
+          description: Existing review updated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission: { $ref: '#/components/schemas/SubmissionDetail' }
+                required: [submission]
+        '201':
+          description: Review created.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  submission: { $ref: '#/components/schemas/SubmissionDetail' }
+                required: [submission]
+        '400':
+          description: VALIDATION_ERROR (grade range/decimals, textReview length).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: SUBMISSION_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students:
+    get:
+      operationId: listStudents
+      tags: [Students]
+      summary: List students
+      description: Admin only. Directory of role STUDENT accounts (admins never appear). Ordered by createdAt desc.
+      parameters:
+        - name: search
+          in: query
+          description: Case-insensitive name match or phone substring.
+          schema: { type: string, maxLength: 100 }
+        - name: branchId
+          in: query
+          schema: { type: string }
+        - name: jobId
+          in: query
+          schema: { type: string }
+        - name: gender
+          in: query
+          schema: { type: string, enum: [MALE, FEMALE] }
+        - name: status
+          in: query
+          schema: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Paginated student directory.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  students:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudentListItem' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+                required: [students, meta]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students/{id}:
+    parameters:
+      - $ref: '#/components/parameters/studentId'
+    get:
+      operationId: getStudent
+      tags: [Students]
+      summary: Get a student
+      description: Admin only. Adds learning-path memberships and assignment/submission stats.
+      responses:
+        '200':
+          description: Student profile.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  student: { $ref: '#/components/schemas/StudentDetail' }
+                required: [student]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    post:
+      operationId: promoteStudent
+      tags: [Students]
+      summary: Promote a student to admin
+      description: >-
+        Admin only. Promotes the student to an ACTIVE ADMIN with the provided
+        email (admins must have an email). One-way — there is no demote. The
+        account leaves the students directory and every other role: STUDENT
+        scope, including the profile filters behind assignby. Authorization
+        re-reads the role from the database on every request, so a token the
+        user already holds grants admin access on its next use — they do not
+        have to log in again. The email and role change are a single atomic
+        update.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PromoteRequest' }
+            example:
+              email: supervisor@company.com
+      responses:
+        '200':
+          description: Promoted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/StudentAccount' }
+                required: [user]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: >-
+            STUDENT_NOT_FOUND (no account with that id). An admin id returns
+            409 USER_ALREADY_ADMIN instead, unlike the other routes on this
+            path.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: >-
+            USER_ALREADY_ADMIN (the target is already an admin) or EMAIL_IN_USE
+            (the email belongs to another account). User.email has a unique
+            index, so a lost race surfaces as DUPLICATE_RESOURCE rather than a
+            duplicate row.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    patch:
+      operationId: activateStudent
+      tags: [Students]
+      summary: Activate a student account
+      description: >-
+        Admin only. Sets an INACTIVE or SUSPENDED student to ACTIVE so they can
+        log in. Activating an already-active account returns
+        ACCOUNT_ALREADY_ACTIVE.
+      responses:
+        '200':
+          description: Activated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  student: { $ref: '#/components/schemas/StudentListItem' }
+                required: [student]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ACCOUNT_ALREADY_ACTIVE.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteStudent
+      tags: [Students]
+      summary: Remove a student account
+      description: >-
+        Admin only. Hard-deletes a student with no training history. Any course
+        assignments, answered questions, submissions, or learning-path links
+        block the delete with STUDENT_NOT_DELETABLE naming the blockers —
+        deactivate the account instead.
+      responses:
+        '204':
+          description: Deleted.
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: STUDENT_NOT_DELETABLE — the account still has training history.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students/{id}/email:
+    patch:
+      operationId: updateStudentEmail
+      tags: [Students]
+      summary: Set a student's email address
+      description: >-
+        Admin only. Trims and lower-cases the address before storing it. Only
+        STUDENT accounts can be changed this way — targeting an administrator
+        returns INVALID_ROLE.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string, format: email, maxLength: 254 }
+      responses:
+        '200':
+          description: Updated (unwrapped, not nested under a key).
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, name, email]
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  email: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: EMAIL_IN_USE (or DUPLICATE_RESOURCE if a concurrent write won).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students/{id}/reset-password:
+    post:
+      operationId: adminResetStudentPassword
+      tags: [Students]
+      summary: Set a student's password without a token
+      description: >-
+        Admin only. Replaces the bcrypt hash so the student can sign in
+        immediately. Unlike /api/v1/auth/reset-password nothing is emailed and
+        the account is not activated. Only STUDENT accounts are eligible — an
+        administrator must use the emailed reset flow, so one admin cannot
+        silently take over a peer account (ADMIN_RESET_NOT_ALLOWED). Access
+        tokens already issued to the student remain valid until they expire,
+        since tokens are stateless JWTs.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [password]
+              properties:
+                password: { type: string, minLength: 8, maxLength: 128 }
+      responses:
+        '200':
+          description: Password replaced.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [success, userName]
+                properties:
+                  success: { type: boolean }
+                  userName: { type: string }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403':
+          description: Forbidden, or ADMIN_RESET_NOT_ALLOWED (target is not a student).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '404':
+          description: USER_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  parameters:
+    page:
+      name: page
+      in: query
+      schema: { type: integer, minimum: 1, default: 1 }
+    pageSize:
+      name: pageSize
+      in: query
+      schema: { type: integer, minimum: 1, maximum: 100, default: 20 }
+    courseId:
+      name: courseId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    questionId:
+      name: questionId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    pathId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    assignmentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    submissionId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    attachmentId:
+      name: attachmentId
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+    studentId:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, minLength: 1, maxLength: 64 }
+  responses:
+    ValidationError:
+      description: Bad request — VALIDATION_ERROR (message names the field) or INVALID_JSON.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Unauthorized:
+      description: UNAUTHORIZED — missing, malformed, invalid, or expired token; or inactive user.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    Forbidden:
+      description: FORBIDDEN — authenticated but the role is not ADMIN.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    RateLimited:
+      description: Rate limit exceeded (120 req/min globally; 10 req/min on login). RateLimit-* headers included.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+    ServerError:
+      description: INTERNAL_ERROR — unexpected failure.
+      content:
+        application/json:
+          schema: { $ref: '#/components/schemas/Error' }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              description: Machine-readable code, e.g. COURSE_NOT_FOUND. See docs/API.md for the full index.
+            message: { type: string }
+          required: [code, message]
+      required: [error]
+    PaginationMeta:
+      type: object
+      properties:
+        total: { type: integer, example: 42 }
+        page: { type: integer, example: 1 }
+        pageSize: { type: integer, example: 20 }
+        pageCount: { type: integer, example: 3 }
+      required: [total, page, pageSize, pageCount]
+    ReferenceItem:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+      required: [id, name]
+    NotificationResult:
+      type: object
+      properties:
+        sent: { type: boolean }
+        sentCount: { type: integer }
+        recipientCount: { type: integer }
+        warning: { type: string, nullable: true }
+      required: [sent, sentCount, recipientCount]
+    AuthUser:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        email: { type: string, nullable: true }
+        gender: { type: string, enum: [MALE, FEMALE] }
+        role: { type: string, enum: [ADMIN, STUDENT] }
+        status: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        branchId: { type: string }
+        jobId: { type: string }
+      required: [id, name, phone, email, gender, role, status, branchId, jobId]
+    AccountRequestItem:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        gender: { type: string, enum: [MALE, FEMALE] }
+        status:
+          type: string
+          enum: [EMAIL_UNVERIFIED, PENDING_APPROVAL, REJECTED, INVITATION_SENT, COMPLETED]
+          description: New signups are filed as PENDING_APPROVAL.
+        requestedAt: { type: string, format: date-time }
+        branch: { $ref: '#/components/schemas/ReferenceItem' }
+        job: { $ref: '#/components/schemas/ReferenceItem' }
+      required: [id, name, phone, gender, status, requestedAt, branch, job]
+    StudentAccount:
+      allOf:
+        - $ref: '#/components/schemas/StudentListItem'
+        - type: object
+          properties:
+            role: { type: string, enum: [ADMIN, STUDENT] }
+          required: [role]
+    PromoteRequest:
+      type: object
+      properties:
+        email:
+          type: string
+          maxLength: 254
+          description: >-
+            Stored lowercased; must be a valid address and unused by any other
+            account (admins must have an email).
+      required: [email]
+    LoginResponse:
+      type: object
+      properties:
+        accessToken: { type: string }
+        tokenType: { type: string, example: Bearer }
+        expiresIn: { type: string, example: 1d }
+        user: { $ref: '#/components/schemas/AuthUser' }
+      required: [accessToken, tokenType, expiresIn, user]
+    CourseBase:
+      type: object
+      properties:
+        title: { type: string, minLength: 3, maxLength: 120 }
+        description: { type: string, maxLength: 2000, nullable: true }
+        thumbnailUrl:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: http(s) URL.
+        videoUrl:
+          type: string
+          nullable: true
+          maxLength: 500
+          description: http(s) link to the course video.
+        videoDuration:
+          type: integer
+          nullable: true
+          minimum: 0
+          maximum: 86400
+          description: Total video length in seconds.
+        defaultDurationDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: Course completion window in days (unrelated to the video length).
+        status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+      required: [title, defaultDurationDays, status]
+    CourseCreate:
+      allOf:
+        - $ref: '#/components/schemas/CourseBase'
+    CourseUpdate:
+      description: Any subset of CourseBase, at least one key.
+      type: object
+      minProperties: 1
+      properties:
+        title: { type: string, minLength: 3, maxLength: 120 }
+        description: { type: string, maxLength: 2000, nullable: true }
+        thumbnailUrl: { type: string, maxLength: 500, nullable: true }
+        videoUrl: { type: string, maxLength: 500, nullable: true }
+        videoDuration: { type: integer, minimum: 0, maximum: 86400, nullable: true }
+        defaultDurationDays: { type: integer, minimum: 1, maximum: 365 }
+        status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+    Course:
+      type: object
+      properties:
+        id: { type: string }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        thumbnailUrl: { type: string, nullable: true }
+        videoUrl: { type: string, nullable: true }
+        videoDuration: { type: integer, nullable: true, description: Seconds. }
+        defaultDurationDays: { type: integer }
+        status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      required: [id, title, description, thumbnailUrl, videoUrl, videoDuration, defaultDurationDays, status, createdAt, updatedAt]
+    CourseDetail:
+      allOf:
+        - $ref: '#/components/schemas/Course'
+        - type: object
+          properties:
+            learningPaths:
+              type: array
+              description: Learning paths that list this course, in course order.
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  courseOrder: { type: integer }
+                required: [id, name, courseOrder]
+            stats:
+              type: object
+              properties:
+                assignmentCount: { type: integer }
+                questionCount: { type: integer }
+                submissionCount: { type: integer }
+                notStartedAssignments: { type: integer }
+                inProgressAssignments: { type: integer }
+                completedAssignments: { type: integer }
+                cancelledAssignments: { type: integer }
+                activeCheckpoints:
+                  type: array
+                  description: Distinct checkpoints that have at least one active question.
+                  items: { type: integer }
+              required: [assignmentCount, questionCount, submissionCount, notStartedAssignments, inProgressAssignments, completedAssignments, cancelledAssignments, activeCheckpoints]
+          required: [learningPaths, stats]
+    QuestionCreate:
+      type: object
+      properties:
+        questionText: { type: string, minLength: 3, maxLength: 1000 }
+        choices:
+          type: array
+          minItems: 2
+          maxItems: 8
+          items: { type: string, minLength: 1, maxLength: 200 }
+          description: Must be distinct.
+        trueAnswer:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: Must exactly match one of the choices.
+        checkpoint: { type: integer, minimum: 1, maximum: 50, default: 1, description: Whole minute of the lesson video at which the question is shown (5 = 5 minutes = 300 s). }
+        isActive: { type: boolean, default: true }
+      required: [questionText, choices, trueAnswer]
+    QuestionUpdate:
+      description: Any subset of QuestionCreate, at least one key. choices replaces the whole array.
+      type: object
+      minProperties: 1
+      properties:
+        questionText: { type: string, minLength: 3, maxLength: 1000 }
+        choices:
+          type: array
+          minItems: 2
+          maxItems: 8
+          items: { type: string, minLength: 1, maxLength: 200 }
+        trueAnswer: { type: string, minLength: 1, maxLength: 200 }
+        checkpoint: { type: integer, minimum: 1, maximum: 50, description: Whole minute of the lesson video at which the question is shown. }
+        isActive: { type: boolean }
+    Question:
+      type: object
+      properties:
+        id: { type: string }
+        courseId: { type: string }
+        questionText: { type: string }
+        choices: { type: array, items: { type: string } }
+        trueAnswer: { type: string, description: Admin-only field — never sent to students. }
+        checkpoint: { type: integer }
+        isActive: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      required: [id, courseId, questionText, choices, trueAnswer, checkpoint, isActive, createdAt, updatedAt]
+    LearningPathSummary:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        courseCount: { type: integer }
+        assignedStudentCount: { type: integer }
+      required: [id, name, courseCount, assignedStudentCount]
+    OrderedPathCourse:
+      type: object
+      properties:
+        courseOrder: { type: integer }
+        courseId: { type: string }
+        title: { type: string }
+        defaultDurationDays: { type: integer }
+        durationDays: { type: integer, nullable: true, description: Per-course override; null = inherit. }
+        effectiveDurationDays: { type: integer, description: max(1, override ?? course default). }
+      required: [courseOrder, courseId, title, defaultDurationDays, durationDays, effectiveDurationDays]
+    PathCourseEntry:
+      type: object
+      properties:
+        courseOrder: { type: integer }
+        course:
+          type: object
+          properties:
+            id: { type: string }
+            title: { type: string }
+            status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+            videoDuration: { type: integer, nullable: true }
+            defaultDurationDays: { type: integer }
+            durationDays: { type: integer, nullable: true }
+            effectiveDurationDays: { type: integer }
+          required: [id, title, status, videoDuration, defaultDurationDays, durationDays, effectiveDurationDays]
+        activeQuestionCount: { type: integer }
+        assignmentCount: { type: integer }
+      required: [courseOrder, course, activeQuestionCount, assignmentCount]
+    LearningPathDetail:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        assignedStudentCount: { type: integer }
+        courses:
+          type: array
+          items: { $ref: '#/components/schemas/PathCourseEntry' }
+        stats:
+          type: object
+          description: Assignment totals across the path's courses.
+          properties:
+            notStarted: { type: integer }
+            inProgress: { type: integer }
+            completed: { type: integer }
+            cancelled: { type: integer }
+          required: [notStarted, inProgress, completed, cancelled]
+      required: [id, name, assignedStudentCount, courses, stats]
+    SetCoursesChanges:
+      type: object
+      properties:
+        added: { type: integer }
+        removed: { type: integer }
+        reordered: { type: integer }
+        durationUpdated: { type: integer }
+        cancelledAssignments: { type: integer, description: Open assignments cancelled because their course left the path. }
+      required: [added, removed, reordered, durationUpdated, cancelledAssignments]
+    AssignPathRequest:
+      type: object
+      properties:
+        userIds:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items: { type: string }
+          description: Unique user ids.
+        startDate:
+          type: string
+          format: date
+          description: Defaults to today (UTC). The path's courses are scheduled back-to-back from here.
+      required: [userIds]
+    AssignByRequest:
+      type: object
+      description: At least one filter (gender, jobNames, branchNames) is required.
+      properties:
+        learningPathId: { type: string }
+        gender: { type: string, enum: [MALE, FEMALE], nullable: true }
+        jobNames:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 120 }
+        branchNames:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items: { type: string, minLength: 1, maxLength: 120 }
+        startDate: { type: string, format: date }
+      required: [learningPathId]
+    CourseOutcome:
+      type: object
+      description: >-
+        One entry per course. outcome SCHEDULED/REVIVED carry startDate+dueDate;
+        LINKED carries dueDate; ALREADY_IN_PATH carries nothing extra;
+        SKIPPED_CONFLICT carries pathId+pathName of the owning path.
+      properties:
+        courseId: { type: string }
+        title: { type: string }
+        outcome:
+          type: string
+          enum: [SCHEDULED, LINKED, REVIVED, ALREADY_IN_PATH, SKIPPED_CONFLICT]
+        startDate: { type: string, format: date, nullable: true }
+        dueDate: { type: string, format: date, nullable: true }
+        pathId: { type: string, nullable: true }
+        pathName: { type: string, nullable: true }
+      required: [courseId, title, outcome]
+    AssignUserResult:
+      type: object
+      properties:
+        userId: { type: string }
+        name: { type: string }
+        status: { type: string, enum: [ASSIGNED, UPDATED, NO_CHANGES], description: ASSIGNED = new path enrollment, UPDATED = existing enrollment changed, NO_CHANGES = nothing to do. }
+        finalDueDate: { type: string, format: date, nullable: true }
+        scheduled: { type: integer }
+        linked: { type: integer }
+        revived: { type: integer }
+        alreadyInPath: { type: integer }
+        conflicts: { type: integer }
+        courses:
+          type: array
+          items: { $ref: '#/components/schemas/CourseOutcome' }
+      required: [userId, name, status, finalDueDate, scheduled, linked, revived, alreadyInPath, conflicts, courses]
+    AssignSummary:
+      type: object
+      properties:
+        assignedUsers: { type: integer }
+        updatedUsers: { type: integer }
+        unchangedUsers: { type: integer }
+        scheduledCourses: { type: integer }
+        linkedCourses: { type: integer }
+        revivedCourses: { type: integer }
+        alreadyInPathCourses: { type: integer }
+        conflicts: { type: integer }
+      required: [assignedUsers, updatedUsers, unchangedUsers, scheduledCourses, linkedCourses, revivedCourses, alreadyInPathCourses, conflicts]
+    AssignResponse:
+      type: object
+      properties:
+        learningPath:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+          required: [id, name]
+        requested: { type: integer }
+        startDate: { type: string, format: date }
+        summary: { $ref: '#/components/schemas/AssignSummary' }
+        users:
+          type: array
+          items: { $ref: '#/components/schemas/AssignUserResult' }
+      required: [learningPath, requested, startDate, summary, users]
+    AssignByResponse:
+      allOf:
+        - type: object
+          properties:
+            filters:
+              type: object
+              properties:
+                gender: { type: string, nullable: true }
+                jobNames: { type: array, items: { type: string } }
+                branchNames: { type: array, items: { type: string } }
+              required: [gender, jobNames, branchNames]
+            matchedUsers: { type: integer, description: ACTIVE STUDENTs matching the filters (always assigned). }
+          required: [filters, matchedUsers]
+        - $ref: '#/components/schemas/AssignResponse'
+    AssignmentCreate:
+      type: object
+      properties:
+        userId: { type: string }
+        courseId: { type: string }
+        durationDays:
+          type: integer
+          minimum: 1
+          maximum: 365
+          description: Defaults to the course's defaultDurationDays. Mutually exclusive with dueDate.
+        startDate:
+          type: string
+          format: date
+          description: Defaults to today (UTC).
+        dueDate:
+          type: string
+          format: date
+          description: Mutually exclusive with durationDays; span from start must be ≤ 365 days.
+      required: [userId, courseId]
+    AssignmentUpdate:
+      description: Any subset, at least one key. durationDays and dueDate are mutually exclusive.
+      type: object
+      minProperties: 1
+      properties:
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        durationDays: { type: integer, minimum: 1, maximum: 365 }
+        startDate: { type: string, format: date }
+        dueDate: { type: string, format: date }
+    AdminAssignment:
+      type: object
+      properties:
+        id: { type: string }
+        userId: { type: string }
+        user:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+          required: [id, name]
+        courseId: { type: string }
+        course:
+          type: object
+          properties:
+            id: { type: string }
+            title: { type: string }
+            status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+            videoDuration: { type: integer, nullable: true }
+            defaultDurationDays: { type: integer }
+          required: [id, title, status, videoDuration, defaultDurationDays]
+        durationDays: { type: integer }
+        startDate: { type: string, format: date }
+        dueDate: { type: string, format: date }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        startedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        overdue: { type: boolean, description: Open status and due day already past (UTC). }
+        learningPath:
+          nullable: true
+          description: Present only while the path link is active.
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            courseOrder: { type: integer, nullable: true }
+          required: [id, name, courseOrder]
+        pathLinkRemovedAt: { type: string, format: date-time, nullable: true }
+      required: [id, userId, user, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, overdue, learningPath, pathLinkRemovedAt]
+    StudentAssignment:
+      type: object
+      description: Never exposes learning-path fields.
+      properties:
+        id: { type: string }
+        courseId: { type: string }
+        course:
+          type: object
+          properties:
+            id: { type: string }
+            title: { type: string }
+            description: { type: string, nullable: true }
+            thumbnailUrl: { type: string, nullable: true }
+            videoDuration: { type: integer, nullable: true }
+            status: { type: string, enum: [DRAFT, PUBLISHED, ARCHIVED] }
+          required: [id, title, description, thumbnailUrl, videoDuration, status]
+        durationDays: { type: integer }
+        startDate: { type: string, format: date }
+        dueDate: { type: string, format: date }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        startedAt: { type: string, format: date-time, nullable: true }
+        completedAt: { type: string, format: date-time, nullable: true }
+        overdue: { type: boolean }
+      required: [id, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, overdue]
+    ProgressSummary:
+      type: object
+      description: Active questions only; answers stay counted after regrade/deactivation of the question is excluded.
+      properties:
+        totalQuestions: { type: integer }
+        answeredQuestions: { type: integer }
+        correctAnswers: { type: integer }
+      required: [totalQuestions, answeredQuestions, correctAnswers]
+    CheckpointProgress:
+      type: object
+      properties:
+        checkpoint: { type: integer }
+        totalQuestions: { type: integer }
+        answeredQuestions: { type: integer }
+        correctAnswers: { type: integer }
+      required: [checkpoint, totalQuestions, answeredQuestions, correctAnswers]
+    DetailedProgress:
+      allOf:
+        - $ref: '#/components/schemas/ProgressSummary'
+        - type: object
+          properties:
+            byCheckpoint:
+              type: array
+              items: { $ref: '#/components/schemas/CheckpointProgress' }
+          required: [byCheckpoint]
+    MyAnswer:
+      type: object
+      properties:
+        selectedAnswer: { type: string }
+        isCorrect: { type: boolean }
+        answeredAt: { type: string, format: date-time }
+      required: [selectedAnswer, isCorrect, answeredAt]
+    StudentQuestions:
+      type: object
+      properties:
+        assignment:
+          type: object
+          properties:
+            id: { type: string }
+            courseId: { type: string }
+            status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+          required: [id, courseId, status]
+        questions:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string }
+              questionText: { type: string }
+              choices: { type: array, items: { type: string } }
+              checkpoint: { type: integer }
+              myAnswer:
+                nullable: true
+                allOf: [{ $ref: '#/components/schemas/MyAnswer' }]
+            required: [id, questionText, choices, checkpoint, myAnswer]
+      required: [assignment, questions]
+    Dashboard:
+      type: object
+      properties:
+        summary:
+          type: object
+          properties:
+            total: { type: integer }
+            notStarted: { type: integer }
+            inProgress: { type: integer }
+            completed: { type: integer }
+            cancelled: { type: integer }
+            overdue: { type: integer }
+            dueSoon: { type: integer, description: Open, not overdue, due within 7 days. }
+          required: [total, notStarted, inProgress, completed, cancelled, overdue, dueSoon]
+        paths:
+          type: array
+          items:
+            type: object
+            properties:
+              learningPathId: { type: string }
+              name: { type: string }
+              totalCourses: { type: integer }
+              notStarted: { type: integer }
+              inProgress: { type: integer }
+              completed: { type: integer }
+              cancelled: { type: integer }
+              nextDueDate: { type: string, format: date, nullable: true }
+            required: [learningPathId, name, totalCourses, notStarted, inProgress, completed, cancelled, nextDueDate]
+      required: [summary, paths]
+    AttachmentMeta:
+      type: object
+      description: Attachment metadata without the id (used in assignment-detail submission summaries).
+      properties:
+        type: { type: string, enum: [IMAGE, VOICE] }
+        fileName: { type: string, nullable: true }
+        mimeType: { type: string }
+        fileSizeBytes: { type: integer }
+        durationSeconds: { type: integer, nullable: true, description: VOICE only. }
+        createdAt: { type: string, format: date-time }
+      required: [type, fileName, mimeType, fileSizeBytes, durationSeconds, createdAt]
+    Attachment:
+      allOf:
+        - $ref: '#/components/schemas/AttachmentMeta'
+        - type: object
+          properties:
+            id: { type: string }
+          required: [id]
+    ReviewSummary:
+      type: object
+      properties:
+        grade: { type: number, description: 0–100, up to two decimals. }
+        textReview: { type: string, nullable: true }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+      required: [grade, textReview, createdAt, updatedAt]
+    SubmissionSummary:
+      type: object
+      description: The student's course submission as seen from an assignment (submitted:false when none exists).
+      properties:
+        submitted: { type: boolean }
+        status: { type: string, enum: [NOT_REVIEWED, REVIEWED], nullable: true }
+        submittedAt: { type: string, format: date-time, nullable: true }
+        attachments:
+          type: array
+          items: { $ref: '#/components/schemas/AttachmentMeta' }
+        review:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/ReviewSummary' }]
+      required: [submitted, status, submittedAt, attachments, review]
+    Submission:
+      type: object
+      properties:
+        id: { type: string }
+        courseId: { type: string }
+        status: { type: string, enum: [NOT_REVIEWED, REVIEWED] }
+        submittedAt: { type: string, format: date-time }
+        attachments:
+          type: array
+          description: Metadata only — bytes are served via the preview endpoint.
+          items: { $ref: '#/components/schemas/Attachment' }
+        review:
+          nullable: true
+          allOf: [{ $ref: '#/components/schemas/ReviewSummary' }]
+      required: [id, courseId, status, submittedAt, attachments, review]
+    SubmissionListItem:
+      type: object
+      properties:
+        id: { type: string }
+        student:
+          type: object
+          properties:
+            id: { type: string }
+            name: { type: string }
+            phone: { type: string }
+          required: [id, name, phone]
+        course:
+          type: object
+          properties:
+            id: { type: string }
+            title: { type: string }
+          required: [id, title]
+        status: { type: string, enum: [NOT_REVIEWED, REVIEWED] }
+        submittedAt: { type: string, format: date-time }
+        imageCount: { type: integer }
+        voiceCount: { type: integer }
+        review:
+          nullable: true
+          type: object
+          properties:
+            grade: { type: number }
+            reviewedAt: { type: string, format: date-time }
+          required: [grade, reviewedAt]
+      required: [id, student, course, status, submittedAt, imageCount, voiceCount, review]
+    SubmissionDetail:
+      allOf:
+        - $ref: '#/components/schemas/Submission'
+        - type: object
+          properties:
+            student:
+              type: object
+              properties:
+                id: { type: string }
+                name: { type: string }
+                phone: { type: string }
+              required: [id, name, phone]
+            course:
+              type: object
+              properties:
+                id: { type: string }
+                title: { type: string }
+              required: [id, title]
+          required: [student, course]
+    SubmissionCreate:
+      type: object
+      properties:
+        attachments:
+          type: array
+          minItems: 1
+          maxItems: 11
+          description: At most 10 IMAGE and at most 1 VOICE attachment per submission.
+          items:
+            type: object
+            properties:
+              type: { type: string, enum: [IMAGE, VOICE] }
+              mimeType:
+                type: string
+                maxLength: 120
+                description: image/* for IMAGE (SVG rejected), audio/* for VOICE.
+              fileName: { type: string, maxLength: 255 }
+              durationSeconds:
+                type: integer
+                minimum: 1
+                maximum: 3600
+                description: VOICE only.
+              dataBase64:
+                type: string
+                format: byte
+                description: Raw file bytes, base64-encoded. Decoded size is capped at MAX_ATTACHMENT_BYTES (default 10 MB).
+            required: [type, mimeType, dataBase64]
+      required: [attachments]
+    ReviewCreate:
+      type: object
+      properties:
+        grade:
+          type: number
+          minimum: 0
+          maximum: 100
+          description: At most two decimal places.
+        textReview:
+          type: string
+          nullable: true
+          minLength: 3
+          maxLength: 2000
+      required: [grade]
+    StudentListItem:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        phone: { type: string }
+        email: { type: string, nullable: true }
+        gender: { type: string, enum: [MALE, FEMALE] }
+        status: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        createdAt: { type: string, format: date-time }
+        branch: { $ref: '#/components/schemas/ReferenceItem' }
+        job: { $ref: '#/components/schemas/ReferenceItem' }
+      required: [id, name, phone, email, gender, status, createdAt, branch, job]
+    StudentDetail:
+      allOf:
+        - $ref: '#/components/schemas/StudentListItem'
+        - type: object
+          properties:
+            learningPaths:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  name: { type: string }
+                  assignedAt: { type: string, format: date }
+                required: [id, name, assignedAt]
+            stats:
+              type: object
+              properties:
+                assignments:
+                  type: object
+                  properties:
+                    total: { type: integer }
+                    notStarted: { type: integer }
+                    inProgress: { type: integer }
+                    completed: { type: integer }
+                    cancelled: { type: integer }
+                    overdue: { type: integer }
+                  required: [total, notStarted, inProgress, completed, cancelled, overdue]
+                submissions:
+                  type: object
+                  properties:
+                    total: { type: integer }
+                    pendingReview: { type: integer }
+                  required: [total, pendingReview]
+              required: [assignments, submissions]
+          required: [learningPaths, stats]

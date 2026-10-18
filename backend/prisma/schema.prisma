@@ -1,0 +1,352 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  ADMIN
+  STUDENT
+}
+
+enum CourseStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum UserStatus {
+  ACTIVE
+  INACTIVE
+  SUSPENDED
+}
+
+enum Gender {
+  MALE
+  FEMALE
+}
+
+enum AssignmentStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum SubmissionReviewStatus {
+  NOT_REVIEWED
+  REVIEWED
+}
+
+enum SubmissionAttachmentType {
+  IMAGE
+  VOICE
+}
+
+enum AccountRequestStatus {
+  EMAIL_UNVERIFIED
+  PENDING_APPROVAL
+  REJECTED
+  INVITATION_SENT
+  COMPLETED
+}
+
+model Branch {
+  id   String @id(map: "Branch_pkey") @db.Text
+  name String @unique(map: "Branch_name_key") @db.Text
+
+  users           User[]
+  accountRequests AccountRequest[]
+}
+
+model Job {
+  id   String @id(map: "Job_pkey") @db.Text
+  name String @unique(map: "Job_name_key") @db.Text
+
+  users           User[]
+  accountRequests AccountRequest[]
+}
+
+model User {
+  id           String     @id(map: "User_pkey") @db.Text
+  name         String     @db.Text
+  passwordHash String     @db.Text
+  phone        String     @unique(map: "User_phone_key") @db.Text
+  email        String?    @unique(map: "User_email_key") @db.Text
+  gender       Gender
+  role         UserRole   @default(STUDENT)
+  status       UserStatus @default(INACTIVE)
+  branchId     String     @db.Text
+  jobId        String     @db.Text
+  createdAt    DateTime   @default(now()) @db.Timestamp(3)
+  updatedAt    DateTime   @updatedAt @db.Timestamp(3)
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  job    Job    @relation(fields: [jobId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  accountRequest   AccountRequest?  @relation("AccountRequestUser")
+  approvedRequests AccountRequest[] @relation("AccountRequestApprover")
+
+  passwordResetTokens PasswordResetToken[]
+
+  userLearningPaths   UserLearningPath[]
+  courseAssignments   UserCourseAssignment[]
+  questionSubmissions QuestionSubmission[]
+  courseSubmissions   CourseSubmission[]
+
+  @@index([role], map: "User_role_idx")
+  @@index([status], map: "User_status_idx")
+  @@index([branchId], map: "User_branchId_idx")
+  @@index([jobId], map: "User_jobId_idx")
+  @@map("User")
+}
+
+model Course {
+  id                    String       @id(map: "Course_pkey") @db.Text
+  title                 String       @unique(map: "Course_title_key") @db.Text
+  description           String?      @db.Text
+  thumbnailUrl          String?      @db.Text
+  videoUrl              String?      @db.Text
+  Video_duration        Int?
+  default_duration_days Int          @default(1)
+  status                CourseStatus @default(PUBLISHED)
+  createdAt             DateTime     @default(now()) @db.Timestamp(3)
+  updatedAt             DateTime     @updatedAt @db.Timestamp(3)
+
+  learningPathCourses LearningPathCourse[]
+  assignments         UserCourseAssignment[]
+  questions           CourseQuestion[]
+  submissions         CourseSubmission[]
+
+  @@index([status], map: "Course_status_idx")
+  @@map("Course")
+}
+
+model LearningPath {
+  id   String @id @db.Text
+  name String @unique(map: "learning_path_name_key") @db.Text
+
+  courses   LearningPathCourse[]
+  userPaths UserLearningPath[]
+
+  @@map("learning_path")
+}
+
+model LearningPathCourse {
+  id               String @id @db.Text
+  learning_path_id String @db.Text
+  course_id        String @db.Text
+  course_order     Int
+  duration_days    Int?
+
+  learningPath LearningPath @relation(fields: [learning_path_id], references: [id], onDelete: Cascade)
+  course       Course       @relation(fields: [course_id], references: [id], onDelete: Cascade)
+
+  assignments UserCourseAssignment[] @relation("AssignmentPathCourse")
+
+  @@unique([learning_path_id, course_id], map: "unique_learning_path_course")
+  @@unique([learning_path_id, course_order], map: "unique_learning_path_order")
+  @@unique([id, learning_path_id], map: "unique_learning_path_course_id_path")
+  @@unique([id, course_id], map: "unique_learning_path_course_id_course")
+  @@index([learning_path_id], map: "idx_learning_path_course_path")
+  @@index([course_id], map: "idx_learning_path_course_course")
+  @@map("learning_path_course")
+}
+
+model UserLearningPath {
+  id               String   @id @db.Text
+  user_id          String   @db.Text
+  learning_path_id String   @db.Text
+  assigned_at      DateTime @db.Date
+
+  user         User         @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  learningPath LearningPath @relation(fields: [learning_path_id], references: [id], onDelete: Cascade)
+
+  assignments UserCourseAssignment[] @relation("AssignmentUserPath")
+
+  @@unique([id, learning_path_id], map: "unique_user_learning_path_id_path")
+  @@unique([id, learning_path_id, user_id], map: "unique_user_learning_path_id_path_user")
+  @@unique([user_id, learning_path_id], map: "unique_user_learning_path_user_path")
+  @@index([user_id], map: "idx_user_learning_path_user")
+  @@index([learning_path_id], map: "idx_user_learning_path_path")
+  @@map("user_learning_path")
+}
+
+model UserCourseAssignment {
+  id                              String           @id @db.Text
+  user_id                         String           @db.Text
+  course_id                       String           @db.Text
+  user_learning_path_id           String?          @db.Text
+  learning_path_id                String?          @db.Text
+  learning_path_course_id         String?          @db.Text
+  learning_path_course_removed_at DateTime?        @db.Timestamp(6)
+  duration_days                   Int
+  start_date                      DateTime         @db.Date
+  due_date                        DateTime         @db.Date
+  status                          AssignmentStatus @default(NOT_STARTED)
+  started_at                      DateTime?        @db.Timestamp(6)
+  completed_at                    DateTime?        @db.Timestamp(6)
+
+  user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)
+  course Course @relation(fields: [course_id], references: [id], onDelete: Cascade)
+
+  userLearningPath UserLearningPath? @relation("AssignmentUserPath", fields: [user_learning_path_id, learning_path_id, user_id], references: [id, learning_path_id, user_id], onDelete: Cascade)
+
+  learningPathCourseByPath LearningPathCourse? @relation("AssignmentPathCourse", fields: [learning_path_course_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  // Postgres treats NULL as distinct, so this deduplicates path-derived
+  // assignments while leaving direct (NULL path) assignments unconstrained.
+  @@unique([user_learning_path_id, learning_path_course_id], map: "unique_assignment_path_course")
+  @@index([user_id], map: "idx_user_course_assignment_user")
+  @@index([course_id], map: "idx_user_course_assignment_course")
+  @@index([user_learning_path_id], map: "idx_user_course_assignment_user_path")
+  @@index([learning_path_id], map: "idx_user_course_assignment_learning_path")
+  @@index([learning_path_course_id], map: "idx_user_course_assignment_path_course")
+  @@index([due_date], map: "idx_user_course_assignment_due_date")
+  @@map("user_course_assignment")
+}
+
+model CourseQuestion {
+  id           String   @id(map: "CourseQuestion_pkey") @db.Text
+  questionText String   @db.Text
+  choices      String[] @db.Text
+  trueAnswer   String   @db.Text
+  courseId     String   @db.Text
+  checkpoint   Int
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamp(3)
+  updatedAt    DateTime @updatedAt @db.Timestamp(3)
+
+  course      Course               @relation(fields: [courseId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  submissions QuestionSubmission[]
+
+  @@index([courseId], map: "CourseQuestion_courseId_idx")
+  @@index([courseId, checkpoint], map: "CourseQuestion_courseId_checkpoint_idx")
+  @@map("CourseQuestion")
+}
+
+model QuestionSubmission {
+  id             String   @id(map: "QuestionSubmission_pkey") @db.Text
+  userId         String   @db.Text
+  questionId     String   @db.Text
+  selectedAnswer String   @db.Text
+  isCorrect      Boolean
+  answeredAt     DateTime @default(now()) @db.Timestamp(3)
+
+  // Timed checkpoint questions: which attempt this was, how long it took, and the calculated score.
+  attemptNumber  Int      @default(1)
+  timeToAnswer   Int?     @db.SmallInt
+  score          Float?   @db.Real
+
+  user     User           @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  question CourseQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@unique([userId, questionId], map: "QuestionSubmission_userId_questionId_key")
+  @@index([questionId], map: "QuestionSubmission_questionId_idx")
+  @@map("QuestionSubmission")
+}
+
+model CourseSubmission {
+  id          String                 @id(map: "CourseSubmission_pkey") @db.Text
+  userId      String                 @db.Text
+  courseId    String                 @db.Text
+  status      SubmissionReviewStatus @default(NOT_REVIEWED)
+  submittedAt DateTime               @default(now()) @db.Timestamp(3)
+
+  user        User                         @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  course      Course                       @relation(fields: [courseId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+  attachments CourseSubmissionAttachment[]
+  review      SubmissionReview?
+
+  @@unique([userId, courseId], map: "CourseSubmission_userId_courseId_key")
+  @@index([courseId, status], map: "CourseSubmission_courseId_status_idx")
+  @@index([status, submittedAt], map: "CourseSubmission_status_submittedAt_idx")
+  @@map("CourseSubmission")
+}
+
+model CourseSubmissionAttachment {
+  id              String                   @id(map: "CourseSubmissionAttachment_pkey") @db.Text
+  submissionId    String                   @db.Text
+  type            SubmissionAttachmentType
+  fileName        String?                  @db.Text
+  mimeType        String                   @db.Text
+  fileSizeBytes   Int
+  data            Bytes                    @db.ByteA
+  durationSeconds Int?
+  createdAt       DateTime                 @default(now()) @db.Timestamp(3)
+
+  submission CourseSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  // A submission accepts many images (capped in the API layer) plus at most
+  // one voice recording (enforced by request validation).
+  @@index([submissionId], map: "CourseSubmissionAttachment_submissionId_idx")
+  @@map("CourseSubmissionAttachment")
+}
+
+model SubmissionReview {
+  id           String   @id(map: "SubmissionReview_pkey") @db.Text
+  submissionId String   @unique(map: "SubmissionReview_submissionId_key") @db.Text
+  grade        Decimal  @db.Decimal(5, 2)
+  textReview   String?  @db.Text
+  createdAt    DateTime @default(now()) @db.Timestamp(3)
+  updatedAt    DateTime @updatedAt @db.Timestamp(3)
+
+  submission CourseSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@map("SubmissionReview")
+}
+
+model AccountRequest {
+  id              String               @id(map: "AccountRequest_pkey") @db.Text
+  userId          String?              @unique(map: "AccountRequest_userId_key") @db.Text
+  name            String               @db.Text
+  email           String?              @db.Text
+  phone           String               @db.Text
+  gender          Gender
+  branchId        String               @db.Text
+  jobId           String               @db.Text
+  passwordHash    String               @db.Text
+  status          AccountRequestStatus @default(EMAIL_UNVERIFIED)
+  emailVerifiedAt DateTime?            @db.Timestamp(3)
+  requestedAt     DateTime             @default(now()) @db.Timestamp(3)
+  approvedAt      DateTime?            @db.Timestamp(3)
+  approvedById    String?              @db.Text
+  rejectedAt      DateTime?            @db.Timestamp(3)
+  rejectionReason String?              @db.Text
+  completedAt     DateTime?            @db.Timestamp(3)
+  createdAt       DateTime             @default(now()) @db.Timestamp(3)
+  updatedAt       DateTime             @updatedAt @db.Timestamp(3)
+
+  user User? @relation("AccountRequestUser", fields: [userId], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  branch Branch @relation(fields: [branchId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  job Job @relation(fields: [jobId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  approvedBy User? @relation("AccountRequestApprover", fields: [approvedById], references: [id], onDelete: SetNull, onUpdate: Cascade)
+
+  @@index([email], map: "AccountRequest_email_idx")
+  @@index([status], map: "AccountRequest_status_idx")
+  @@index([branchId], map: "AccountRequest_branchId_idx")
+  @@index([jobId], map: "AccountRequest_jobId_idx")
+  @@index([email, status], map: "AccountRequest_email_status_idx")
+  @@map("AccountRequest")
+}
+
+model PasswordResetToken {
+  id        String    @id(map: "PasswordResetToken_pkey") @db.Text
+  userId    String    @db.Text
+  tokenHash String    @unique(map: "PasswordResetToken_tokenHash_key") @db.Text
+  expiresAt DateTime  @db.Timestamp(3)
+  usedAt    DateTime? @db.Timestamp(3)
+  createdAt DateTime  @default(now()) @db.Timestamp(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: Cascade)
+
+  @@index([userId], map: "PasswordResetToken_userId_idx")
+  @@index([expiresAt], map: "PasswordResetToken_expiresAt_idx")
+  @@map("PasswordResetToken")
+}

@@ -1,0 +1,38 @@
+import { z } from "zod";
+
+import { paginationQuerySchema } from "../../lib/pagination";
+
+export const STUDENT_GENDERS = ["MALE", "FEMALE"] as const;
+export const STUDENT_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"] as const;
+
+const idSegment = z.string().trim().min(1).max(64);
+
+// Piped, not chained off z.email(): format checks run in declaration order, so a trailing .trim() would validate the untrimmed value.
+const emailField = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .pipe(z.email().max(254));
+
+export const studentFilterSchema = paginationQuerySchema.extend({
+  search: z.string().trim().min(1).max(100).optional(),
+  branchId: idSegment.optional(),
+  jobId: idSegment.optional(),
+  gender: z.enum(STUDENT_GENDERS).optional(),
+  status: z.enum(STUDENT_STATUSES).optional(),
+});
+export type StudentFilterQuery = z.infer<typeof studentFilterSchema>;
+
+export const studentIdParamSchema = z.object({ id: idSegment });
+export type StudentIdParam = z.infer<typeof studentIdParamSchema>;
+
+export const promoteStudentSchema = z.object({ email: emailField });
+export type PromoteStudentInput = z.infer<typeof promoteStudentSchema>;
+
+export const updateEmailSchema = z.object({ email: emailField });
+export type UpdateEmailInput = z.infer<typeof updateEmailSchema>;
+
+export const adminResetPasswordSchema = z.object({
+  password: z.string().min(8).max(128),
+});
+export type AdminResetPasswordInput = z.infer<typeof adminResetPasswordSchema>;

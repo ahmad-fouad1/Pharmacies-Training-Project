@@ -1,0 +1,329 @@
+import { Prisma } from "@prisma/client";
+
+import { parseDateOnly, todayUtc } from "../../lib/dates";
+import { buildMeta, toSkip } from "../../lib/pagination";
+import { prisma } from "../../lib/prisma";
+import { AppError } from "../../middleware/error";
+import { hashPassword } from "../../lib/password";
+import type { PromoteStudentInput, StudentFilterQuery } from "./student.schemas";
+
+const studentSelect = {
+  id: true,
+  name: true,
+  phone: true,
+  email: true,
+  gender: true,
+  status: true,
+  createdAt: true,
+  branch: { select: { id: true, name: true } },
+  job: { select: { id: true, name: true } },
+} as const;
+
+const accountSelect = { ...studentSelect, role: true } as const;
+
+const OPEN_STATUSES = ["NOT_STARTED", "IN_PROGRESS"] as const;
+
+export async function listStudents(filter: StudentFilterQuery) {
+  const where: Prisma.UserWhereInput = { role: "STUDENT" };
+
+  if (filter.search) {
+    where.OR = [
+      { name: { contains: filter.search, mode: "insensitive" } },
+      { phone: { contains: filter.search } },
+    ];
+  }
+  if (filter.branchId) where.branchId = filter.branchId;
+  if (filter.jobId) where.jobId = filter.jobId;
+  if (filter.gender) where.gender = filter.gender;
+  if (filter.status) where.status = filter.status;
+
+  const [total, students] = await Promise.all([
+    prisma.user.count({ where }),
+    prisma.user.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: toSkip(filter),
+      take: filter.pageSize,
+      select: studentSelect,
+    }),
+  ]);
+
+  return { students, meta: buildMeta(total, filter) };
+}
+
+export async function activateStudent(id: string) {
+  const student = await prisma.user.findUnique({
+    where: { id, role: "STUDENT" },
+    select: { ...studentSelect, status: true },
+  });
+  if (!student) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  if (student.status === "ACTIVE") {
+    throw new AppError(
+      409,
+      "ACCOUNT_ALREADY_ACTIVE",
+      "This account is already active.",
+    );
+  }
+
+  return prisma.user.update({
+    where: { id },
+    data: { status: "ACTIVE" },
+    select: studentSelect,
+  });
+}
+
+export async function promoteStudent(id: string, input: PromoteStudentInput) {
+  const target = await prisma.user.findUnique({
+    where: { id },
+    select: { id: true, role: true },
+  });
+  if (!target) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  if (target.role === "ADMIN") {
+    throw new AppError(
+      409,
+      "USER_ALREADY_ADMIN",
+      "This account is already an administrator.",
+    );
+  }
+
+  // User.email is unique, so a lost race falls through to the P2002 handler;
+  // this pre-read just gives the common case a clearer message.
+  const emailOwner = await prisma.user.findFirst({
+    where: { email: input.email, NOT: { id } },
+    select: { id: true },
+  });
+  if (emailOwner) {
+    throw new AppError(
+      409,
+      "EMAIL_IN_USE",
+      "Another account already uses this email address.",
+    );
+  }
+
+  // authenticate rejects non-active accounts, so a promoted INACTIVE/SUSPENDED student would otherwise be an admin who cannot log in.
+  return prisma.user.update({
+    where: { id },
+    data: { role: "ADMIN", status: "ACTIVE", email: input.email },
+    select: accountSelect,
+  });
+}
+
+export async function deleteStudent(id: string) {
+  const student = await prisma.user.findUnique({
+    where: { id, role: "STUDENT" },
+    select: { id: true, name: true },
+  });
+  if (!student) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  // Deleting a user cascades to assignments, answers, submissions, and path
+  // links, so an account with training history must not be removed.
+  const [assignments, answers, submissions, pathLinks] = await Promise.all([
+    prisma.userCourseAssignment.count({ where: { user_id: id } }),
+    prisma.questionSubmission.count({ where: { userId: id } }),
+    prisma.courseSubmission.count({ where: { userId: id } }),
+    prisma.userLearningPath.count({ where: { user_id: id } }),
+  ]);
+
+  const blockers = [
+    assignments > 0 && `${assignments} course assignment(s)`,
+    answers > 0 && `${answers} answered question(s)`,
+    submissions > 0 && `${submissions} course submission(s)`,
+    pathLinks > 0 && `${pathLinks} learning-path assignment(s)`,
+  ].filter((blocker): blocker is string => Boolean(blocker));
+
+  if (blockers.length > 0) {
+    throw new AppError(
+      409,
+      "STUDENT_NOT_DELETABLE",
+      `"${student.name}" cannot be deleted because the account has ${blockers.join(", ")}. Deactivate the account instead.`,
+    );
+  }
+
+  await prisma.user.delete({ where: { id } });
+}
+
+export async function getStudentById(id: string) {
+  const student = await prisma.user.findUnique({
+    where: { id, role: "STUDENT" },
+    select: studentSelect,
+  });
+  if (!student) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  const [statusRows, overdueCount, submissionTotal, pendingReview, pathLinks] =
+    await Promise.all([
+      prisma.userCourseAssignment.groupBy({
+        by: ["status"],
+        where: { user_id: id },
+        _count: { _all: true },
+      }),
+      prisma.userCourseAssignment.count({
+        where: {
+          user_id: id,
+          status: { in: [...OPEN_STATUSES] },
+          due_date: { lt: parseDateOnly(todayUtc()) },
+        },
+      }),
+      prisma.courseSubmission.count({ where: { userId: id } }),
+      prisma.courseSubmission.count({
+        where: { userId: id, status: "NOT_REVIEWED" },
+      }),
+      prisma.userLearningPath.findMany({
+        where: { user_id: id },
+        orderBy: [{ assigned_at: "desc" }, { id: "asc" }],
+        select: {
+          assigned_at: true,
+          learningPath: { select: { id: true, name: true } },
+        },
+      }),
+    ]);
+
+  const byStatus: Record<string, number> = {
+    NOT_STARTED: 0,
+    IN_PROGRESS: 0,
+    COMPLETED: 0,
+    CANCELLED: 0,
+  };
+  for (const row of statusRows) byStatus[row.status] = row._count._all;
+
+  return {
+    ...student,
+    learningPaths: pathLinks.map((link) => ({
+      id: link.learningPath.id,
+      name: link.learningPath.name,
+      assignedAt: link.assigned_at,
+    })),
+    stats: {
+      assignments: {
+        total:
+          byStatus.NOT_STARTED +
+          byStatus.IN_PROGRESS +
+          byStatus.COMPLETED +
+          byStatus.CANCELLED,
+        notStarted: byStatus.NOT_STARTED,
+        inProgress: byStatus.IN_PROGRESS,
+        completed: byStatus.COMPLETED,
+        cancelled: byStatus.CANCELLED,
+        overdue: overdueCount,
+      },
+      submissions: { total: submissionTotal, pendingReview },
+    },
+  };
+}
+
+/**
+ * Updates a student's email address.
+ */
+export async function updateStudentEmail(studentId: string, email: string) {
+  const student = await prisma.user.findUnique({
+    where: { id: studentId },
+    select: { id: true, role: true, email: true },
+  });
+
+  if (!student) {
+    throw new AppError(404, "STUDENT_NOT_FOUND", "The student was not found.");
+  }
+
+  if (student.role !== "STUDENT") {
+    throw new AppError(400, "INVALID_ROLE", "Can only update email for student accounts.");
+  }
+
+  // Check if email is already in use
+  const existing = await prisma.user.findFirst({
+    where: { email: email.toLowerCase(), id: { not: studentId } },
+    select: { id: true },
+  });
+
+  if (existing) {
+    throw new AppError(409, "EMAIL_IN_USE", "This email is already registered to another account.");
+  }
+
+  // The pre-check covers the common case with a clear message; the unique
+  // index is the real guarantee, so a concurrent write surfaces as P2002
+  // instead of a 500.
+  try {
+    return await prisma.user.update({
+      where: { id: studentId },
+      data: { email: email.toLowerCase() },
+      select: { id: true, name: true, email: true },
+    });
+  } catch (error) {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      throw new AppError(
+        409,
+        "EMAIL_IN_USE",
+        "This email is already registered to another account.",
+      );
+    }
+    throw error;
+  }
+}
+
+/**
+ * Admin password reset - sets a new password for a STUDENT account without
+ * requiring a token. Administrators must use the emailed reset flow instead,
+ * so one admin cannot silently take over a peer account.
+ */
+export async function adminResetPassword(userId: string, newPassword: string) {
+  if (newPassword.length < 8 || newPassword.length > 128) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Password must be between 8 and 128 characters.",
+    );
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: userId },
+    select: { id: true, name: true, role: true },
+  });
+
+  if (!user) {
+    throw new AppError(404, "USER_NOT_FOUND", "The user was not found.");
+  }
+
+  if (user.role !== "STUDENT") {
+    throw new AppError(
+      403,
+      "ADMIN_RESET_NOT_ALLOWED",
+      "Passwords can only be reset for student accounts.",
+    );
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+
+  await prisma.user.update({
+    where: { id: userId },
+    data: { passwordHash },
+  });
+
+  return { success: true, userName: user.name };
+}
