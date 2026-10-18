@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+coverage/
+*.log
+
+# Local scratch/debug scripts — never part of the app
+backend/tmp-*.ts
+frontend/tmp-*.ts

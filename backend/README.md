@@ -35,7 +35,7 @@ can stay as placeholders — email failures do not roll back requests), then:
 
 ```bash
 npm install
-docker compose up -d
+docker compose up -d          # from the repository root — Postgres 16
 npm run prisma:generate
 npm run prisma:deploy
 npm run prisma:seed
