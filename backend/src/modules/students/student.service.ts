@@ -7,7 +7,7 @@ import { AppError } from "../../middleware/error";
 import { hashPassword } from "../../lib/password";
 import type { PromoteStudentInput, StudentFilterQuery } from "./student.schemas";
 
-const studentSelect = {
+export const studentSelect = {
   id: true,
   name: true,
   phone: true,
@@ -23,7 +23,7 @@ const accountSelect = { ...studentSelect, role: true } as const;
 
 const OPEN_STATUSES = ["NOT_STARTED", "IN_PROGRESS"] as const;
 
-export async function listStudents(filter: StudentFilterQuery) {
+export function studentWhere(filter: StudentFilterQuery): Prisma.UserWhereInput {
   const where: Prisma.UserWhereInput = { role: "STUDENT" };
 
   if (filter.search) {
@@ -36,6 +36,12 @@ export async function listStudents(filter: StudentFilterQuery) {
   if (filter.jobId) where.jobId = filter.jobId;
   if (filter.gender) where.gender = filter.gender;
   if (filter.status) where.status = filter.status;
+
+  return where;
+}
+
+export async function listStudents(filter: StudentFilterQuery) {
+  const where = studentWhere(filter);
 
   const [total, students] = await Promise.all([
     prisma.user.count({ where }),

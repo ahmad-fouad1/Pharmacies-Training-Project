@@ -12,6 +12,8 @@ import type {
   PathUpdateInput,
   SetPathCoursesInput,
 } from "./path.schemas";
+import type { StudentFilterQuery } from "../students/student.schemas";
+import { studentSelect, studentWhere } from "../students/student.service";
 
 const STATUS_PRIORITY: Record<AssignmentStatus, number> = {
   IN_PROGRESS: 0,
@@ -860,4 +862,29 @@ export async function getPathAssignedUserIds(pathId: string): Promise<string[]> 
     select: { user_id: true },
   });
   return userPaths.map((up) => up.user_id);
+}
+
+/**
+ * Students who can still be assigned to this learning path. Enrolment has no
+ * cancelled state — unlinking a user deletes the row — so "not in the path"
+ * alone is the eligibility rule. Filters match GET /students.
+ */
+export async function listPathNotAssignedUsers(pathId: string, filter: StudentFilterQuery) {
+  await requirePath(pathId);
+
+  const where = studentWhere(filter);
+  where.userLearningPaths = { none: { learning_path_id: pathId } };
+
+  const [total, students] = await Promise.all([
+    prisma.user.count({ where }),
+    prisma.user.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: toSkip(filter),
+      take: filter.pageSize,
+      select: studentSelect,
+    }),
+  ]);
+
+  return { students, meta: buildMeta(total, filter) };
 }

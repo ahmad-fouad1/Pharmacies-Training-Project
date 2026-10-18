@@ -10,6 +10,8 @@ import type {
   CourseFilterQuery,
   CourseUpdateInput,
 } from "./course.schemas";
+import type { StudentFilterQuery } from "../students/student.schemas";
+import { studentSelect, studentWhere } from "../students/student.service";
 
 const courseSelect = {
   id: true,
@@ -182,6 +184,33 @@ export async function getCourseAssignedUserIds(courseId: string): Promise<string
     select: { user_id: true },
   });
   return assignments.map((a) => a.user_id);
+}
+
+/**
+ * Students who can still be assigned to this course: students with no
+ * non-cancelled assignment for it, so a cancelled one makes them eligible again.
+ * Filters are the same as GET /students, and `meta.total` counts only matches.
+ */
+export async function listCourseNotAssignedUsers(courseId: string, filter: StudentFilterQuery) {
+  await requireCourse(courseId);
+
+  const where = studentWhere(filter);
+  where.courseAssignments = {
+    none: { course_id: courseId, status: { not: "CANCELLED" } },
+  };
+
+  const [total, students] = await Promise.all([
+    prisma.user.count({ where }),
+    prisma.user.findMany({
+      where,
+      orderBy: [{ createdAt: "desc" }, { id: "asc" }],
+      skip: toSkip(filter),
+      take: filter.pageSize,
+      select: studentSelect,
+    }),
+  ]);
+
+  return { students, meta: buildMeta(total, filter) };
 }
 
 export async function updateCourse(id: string, patch: CourseUpdateInput) {

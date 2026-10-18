@@ -5,6 +5,10 @@ import { sequence } from "../../middleware/compose";
 import { requireRole } from "../../middleware/requireRole";
 import { readValidated, validate } from "../../middleware/validate";
 import {
+  studentFilterSchema,
+  type StudentFilterQuery,
+} from "../students/student.schemas";
+import {
   assignBySchema,
   assignPathSchema,
   pathCreateSchema,
@@ -27,6 +31,7 @@ import {
   deletePath,
   getPathAssignedUserIds,
   getPathById,
+  listPathNotAssignedUsers,
   listPaths,
   setPathCourses,
   updatePath,
@@ -79,6 +84,21 @@ pathRouter.get(
     const { id } = readValidated<PathIdParam>(req, "params");
     const userIds = await getPathAssignedUserIds(id);
     return res.status(200).json({ userIds });
+  },
+);
+
+// GET /api/v1/learning-paths/:id/not-assigned-users — students still assignable to this path.
+pathRouter.get(
+  "/:id/not-assigned-users",
+  adminOnly,
+  validate({ params: pathIdParamSchema, query: studentFilterSchema }),
+  async (req, res) => {
+    const { id } = readValidated<PathIdParam>(req, "params");
+    const result = await listPathNotAssignedUsers(
+      id,
+      readValidated<StudentFilterQuery>(req, "query"),
+    );
+    return res.status(200).json(result);
   },
 );
 

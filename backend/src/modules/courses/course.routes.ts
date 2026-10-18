@@ -11,6 +11,10 @@ import {
 } from "../assignments/assignment.schemas";
 import { assignCourseByFilters } from "../assignments/assignment.service";
 import {
+  studentFilterSchema,
+  type StudentFilterQuery,
+} from "../students/student.schemas";
+import {
   courseCreateSchema,
   courseFilterSchema,
   courseUpdateSchema,
@@ -23,6 +27,7 @@ import {
   deleteCourse,
   getCourseById,
   getCourseAssignedUserIds,
+  listCourseNotAssignedUsers,
   listCourses,
   updateCourse,
 } from "./course.service";
@@ -77,6 +82,21 @@ courseRouter.get(
     const { id } = readValidated<IdParam>(req, "params");
     const userIds = await getCourseAssignedUserIds(id);
     return res.status(200).json({ userIds });
+  },
+);
+
+// GET /api/v1/courses/:id/not-assigned-users — students still assignable to this course.
+courseRouter.get(
+  "/:id/not-assigned-users",
+  adminOnly,
+  validate({ params: idParamSchema, query: studentFilterSchema }),
+  async (req, res) => {
+    const { id } = readValidated<IdParam>(req, "params");
+    const result = await listCourseNotAssignedUsers(
+      id,
+      readValidated<StudentFilterQuery>(req, "query"),
+    );
+    return res.status(200).json(result);
   },
 );
 

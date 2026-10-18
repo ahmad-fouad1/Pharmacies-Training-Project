@@ -584,6 +584,66 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/courses/{id}/not-assigned-users:
+    get:
+      operationId: getCourseNotAssignedUsers
+      tags: [Courses]
+      summary: Students still assignable to a course
+      description: >-
+        Admin only. Returns role STUDENT accounts (admins never appear) that hold
+        no non-CANCELLED assignment to this course, so a student whose assignment
+        was cancelled is offered again. There is no request body — the course is
+        identified by the path parameter alone. Filters are applied before
+        pagination and meta.total counts only matching not-yet-assigned students,
+        so the assign dialog can page through the real remaining set.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, minLength: 1, maxLength: 64 }
+        - name: search
+          in: query
+          description: Case-insensitive name match or phone substring.
+          schema: { type: string, maxLength: 100 }
+        - name: branchId
+          in: query
+          schema: { type: string }
+        - name: jobId
+          in: query
+          schema: { type: string }
+        - name: gender
+          in: query
+          schema: { type: string, enum: [MALE, FEMALE] }
+        - name: status
+          in: query
+          description: >-
+            Account status. Omit to include ACTIVE, INACTIVE and SUSPENDED students.
+          schema: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Students not yet assigned to this course.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [students, meta]
+                properties:
+                  students:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudentListItem' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: COURSE_NOT_FOUND — the course id does not exist. Checked before listing, so a typo never returns every student.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/courses/assignby:
     post:
       operationId: assignCourseByFilters
@@ -1028,6 +1088,63 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/learning-paths/{id}/not-assigned-users:
+    parameters:
+      - $ref: '#/components/parameters/pathId'
+    get:
+      operationId: getLearningPathNotAssignedUsers
+      tags: [Learning Paths]
+      summary: Students still assignable to a learning path
+      description: >-
+        Admin only. Returns role STUDENT accounts (admins never appear) with no
+        user_learning_path row for this path. Membership rows carry no status, so
+        unlike the course equivalent there is no cancelled rule to apply — a
+        removed student is simply no longer a row and is offered again. There is
+        no request body; the path is identified by the path parameter alone.
+      parameters:
+        - name: search
+          in: query
+          description: Case-insensitive name match or phone substring.
+          schema: { type: string, maxLength: 100 }
+        - name: branchId
+          in: query
+          schema: { type: string }
+        - name: jobId
+          in: query
+          schema: { type: string }
+        - name: gender
+          in: query
+          schema: { type: string, enum: [MALE, FEMALE] }
+        - name: status
+          in: query
+          description: >-
+            Account status. Omit to include ACTIVE, INACTIVE and SUSPENDED students.
+          schema: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        - $ref: '#/components/parameters/page'
+        - $ref: '#/components/parameters/pageSize'
+      responses:
+        '200':
+          description: Students not yet in this learning path.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [students, meta]
+                properties:
+                  students:
+                    type: array
+                    items: { $ref: '#/components/schemas/StudentListItem' }
+                  meta: { $ref: '#/components/schemas/PaginationMeta' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: LEARNING_PATH_NOT_FOUND — the path id does not exist. Checked before listing, so a typo never returns every student.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/learning-paths/{id}/courses:

@@ -169,6 +169,22 @@ containing the course, and assignment totals (total/completed/in-progress).
 assignment to this course. Used by the assign dialog to offer only students who
 are not on the course yet.
 
+### `GET /courses/:id/not-assigned-users`
+
+Students who can still be assigned to this course: `role = STUDENT` (admins are
+never offered) with **no non-`CANCELLED` assignment** for it — so a student whose
+assignment was cancelled is returned as not assigned and can be assigned again.
+No request body; the course comes from `:id` only.
+
+`?search=&branchId=&jobId=&gender=&status=&page=&pageSize=` — the same filters as
+`GET /students`, applied *before* pagination. Omit `status` to include inactive
+and suspended accounts.
+
+→ `200 { students, meta }`, each student shaped exactly like a `GET /students`
+item. `meta.total` counts only not-yet-assigned matches, so the assign dialog can
+page through the real remaining set instead of guessing group sizes.
+`404 COURSE_NOT_FOUND` when the course is absent.
+
 ### `PATCH /courses/:id`
 
 Any subset of the create fields, at least one key (an empty object is `400`).
@@ -265,6 +281,17 @@ Body `{ "name": "Onboarding" }` (3–120 chars, unique → `409 DUPLICATE_RESOUR
 → `200 { userIds }` — every user with a `user_learning_path` row for this path.
 Membership rows have no status, so unlike the course equivalent there is nothing
 to exclude: a removed student is simply no longer a row.
+
+### `GET /learning-paths/:id/not-assigned-users`
+
+Students who can still be assigned to this path: `role = STUDENT` (admins never
+offered) with **no `user_learning_path` row** for it. No request body; the path
+comes from `:id` only.
+
+Same query filters and `200 { students, meta }` shape as
+`GET /courses/:id/not-assigned-users`. Because membership has no cancelled state,
+unlinking a student automatically makes them eligible again — there is no status
+rule to apply. `404 LEARNING_PATH_NOT_FOUND` when the path is absent.
 
 ### `PATCH /learning-paths/:id` — rename. `DELETE /learning-paths/:id` — `204`,
 or `409 LEARNING_PATH_IN_USE` while students are actively assigned.
