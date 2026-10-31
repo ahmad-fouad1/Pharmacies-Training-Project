@@ -4,6 +4,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppShell } from './components/layout/AppShell';
 import { IconSprite } from './components/ui/Icons';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
+import AccountPage from './pages/AccountPage';
 import Dashboard from './pages/Dashboard';
 import Courses from './pages/Courses';
 import Analytics from './pages/Analytics';
@@ -99,6 +100,14 @@ export default function App() {
           element={
             <Protected roles={['ADMIN', 'MANAGER']}>
               <Analytics />
+            </Protected>
+          }
+        />
+        <Route
+          path="/account"
+          element={
+            <Protected>
+              <AccountPage />
             </Protected>
           }
         />

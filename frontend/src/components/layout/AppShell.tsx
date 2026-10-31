@@ -24,11 +24,13 @@ const ADMIN_NAV: NavItem[] = [
   { to: '/submissions', label: 'مراجعة التسليمات', icon: 'review', badge: 'submissions' },
   { to: '/users', label: 'المستخدمون والطلبات', icon: 'users', badge: 'requests', badgeGreen: true },
   { to: '/analytics', label: 'الإحصائيات', icon: 'activity' },
+  { to: '/account', label: 'أنا', icon: 'id-card' },
 ];
 
 const STUDENT_NAV: NavItem[] = [
   { to: '/me', label: 'تعلُّمي', icon: 'dashboard', end: true },
   { to: '/me/profile', label: 'ملفي الشخصي', icon: 'user' },
+  { to: '/account', label: 'أنا', icon: 'id-card' },
 ];
 
 /** A manager keeps the student portal and adds the two branch-scoped views. */
@@ -37,6 +39,7 @@ const MANAGER_NAV: NavItem[] = [
   { to: '/me/profile', label: 'ملفي الشخصي', icon: 'user' },
   { to: '/analytics', label: 'إحصائيات الفرع', icon: 'activity' },
   { to: '/users', label: 'فرعي', icon: 'users' },
+  { to: '/account', label: 'أنا', icon: 'id-card' },
 ];
 
 const PAGE_LABELS: Record<string, string> = {
@@ -48,6 +51,7 @@ const PAGE_LABELS: Record<string, string> = {
   '/analytics': 'الإحصائيات',
   '/me': 'تعلُّمي',
   '/me/profile': 'ملفي الشخصي',
+  '/account': 'أنا',
 };
 
 /** The same two paths read differently from a manager's side. */
@@ -245,6 +249,9 @@ export function AppShell({ children }: { children: ReactNode }) {
               <div className="profile-backdrop" onClick={() => setProfileOpen(false)} />
               <div className="profile-menu">
                 <span className="profile-menu-name" dir="auto">تم تسجيل الدخول باسم {user?.name ?? 'مستخدم'}</span>
+                <NavLink to="/account" onClick={() => setProfileOpen(false)}>
+                  أنا
+                </NavLink>
                 <button type="button" onClick={signOut}>
                   تسجيل الخروج
                 </button>

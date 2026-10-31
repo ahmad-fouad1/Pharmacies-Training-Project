@@ -78,6 +78,13 @@ const SYMBOLS: Record<string, ReactNode> = {
       <path d="M4.5 21a7.5 7.5 0 0 1 15 0" />
     </>
   ),
+  'id-card': (
+    <>
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      <circle cx="8.5" cy="10.8" r="2.2" />
+      <path d="M4.8 16.4a3.7 3.7 0 0 1 7.4 0M14.5 10.5h4M14.5 14h3" />
+    </>
+  ),
   mail: (
     <>
       <rect x="3" y="5" width="18" height="14" rx="2" />
