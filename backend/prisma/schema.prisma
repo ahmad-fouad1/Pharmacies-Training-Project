@@ -10,6 +10,7 @@ datasource db {
 enum UserRole {
   ADMIN
   STUDENT
+  MANAGER
 }
 
 enum CourseStatus {
@@ -33,7 +34,11 @@ enum AssignmentStatus {
   NOT_STARTED
   IN_PROGRESS
   COMPLETED
-  CANCELLED
+}
+
+enum SkippingPolicy {
+  ALLOWED
+  NOT_ALLOWED
 }
 
 enum SubmissionReviewStatus {
@@ -96,6 +101,9 @@ model User {
   courseAssignments   UserCourseAssignment[]
   questionSubmissions QuestionSubmission[]
   courseSubmissions   CourseSubmission[]
+  learningStats       UserLearningStats?
+  performanceLogs     UserCoursePerformanceLog[]
+  pushSubscriptions   UserPushSubscription[]
 
   @@index([role], map: "User_role_idx")
   @@index([status], map: "User_status_idx")
@@ -120,6 +128,7 @@ model Course {
   assignments         UserCourseAssignment[]
   questions           CourseQuestion[]
   submissions         CourseSubmission[]
+  performanceLogs     UserCoursePerformanceLog[]
 
   @@index([status], map: "Course_status_idx")
   @@map("Course")
@@ -189,6 +198,12 @@ model UserCourseAssignment {
   status                          AssignmentStatus @default(NOT_STARTED)
   started_at                      DateTime?        @db.Timestamp(6)
   completed_at                    DateTime?        @db.Timestamp(6)
+  video_ended_at                  DateTime?        @db.Timestamp(6)
+  performance_rate                Float?           @db.Real
+  skipping                        SkippingPolicy   @default(NOT_ALLOWED)
+  hidden                          Boolean          @default(false)
+  due_soon_notified_at            DateTime?        @db.Timestamp(6)
+  overdue_notified_at             DateTime?        @db.Timestamp(6)
 
   user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)
   course Course @relation(fields: [course_id], references: [id], onDelete: Cascade)
@@ -197,9 +212,9 @@ model UserCourseAssignment {
 
   learningPathCourseByPath LearningPathCourse? @relation("AssignmentPathCourse", fields: [learning_path_course_id], references: [id], onDelete: SetNull, onUpdate: Cascade)
 
-  // Postgres treats NULL as distinct, so this deduplicates path-derived
-  // assignments while leaving direct (NULL path) assignments unconstrained.
-  @@unique([user_learning_path_id, learning_path_course_id], map: "unique_assignment_path_course")
+  // A learner holds at most one row per course: a re-assignment updates that row
+  // instead of adding a second, so path and direct assignment share one record.
+  @@unique([user_id, course_id], map: "unique_assignment_user_course")
   @@index([user_id], map: "idx_user_course_assignment_user")
   @@index([course_id], map: "idx_user_course_assignment_course")
   @@index([user_learning_path_id], map: "idx_user_course_assignment_user_path")
@@ -207,6 +222,22 @@ model UserCourseAssignment {
   @@index([learning_path_course_id], map: "idx_user_course_assignment_path_course")
   @@index([due_date], map: "idx_user_course_assignment_due_date")
   @@map("user_course_assignment")
+}
+
+model UserPushSubscription {
+  id        String   @id @default(cuid())
+  userId    String   @db.Text
+  endpoint  String   @db.Text
+  p256dh    String   @db.Text
+  auth      String   @db.Text
+  createdAt DateTime @default(now()) @db.Timestamp(3)
+  updatedAt DateTime @updatedAt @db.Timestamp(3)
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, endpoint], map: "unique_user_push_subscription_endpoint")
+  @@index([userId], map: "idx_user_push_subscription_user")
+  @@map("user_push_subscription")
 }
 
 model CourseQuestion {
@@ -274,7 +305,8 @@ model CourseSubmissionAttachment {
   fileName        String?                  @db.Text
   mimeType        String                   @db.Text
   fileSizeBytes   Int
-  data            Bytes                    @db.ByteA
+  // Relative to UPLOAD_DIR, e.g. `submissions/<submissionId>/<uuid>.jpg`. The bytes live on disk.
+  filePath        String                   @db.Text
   durationSeconds Int?
   createdAt       DateTime                 @default(now()) @db.Timestamp(3)
 
@@ -349,4 +381,62 @@ model PasswordResetToken {
   @@index([userId], map: "PasswordResetToken_userId_idx")
   @@index([expiresAt], map: "PasswordResetToken_expiresAt_idx")
   @@map("PasswordResetToken")
+}
+
+model UserLearningStats {
+  id                        String   @id @db.Text
+  userId                    String   @unique(map: "user_learning_stats_userId_key") @db.Text
+
+  // Course metrics
+  totalCoursesAssigned      Int      @default(0)
+  coursesCompleted          Int      @default(0)
+  coursesCompletedOnTime    Int      @default(0)
+  coursesCompletedLate      Int      @default(0)
+
+  // Time metrics
+  totalLearningMinutes      Int      @default(0)
+  totalCompletionDays       Float    @default(0) @db.Real
+
+  // Question metrics
+  totalQuestionsAnswered    Int      @default(0)
+  totalQuestionsCorrect     Int      @default(0)
+  totalQuestionsWrong       Int      @default(0)
+  totalTimeToAnswerSeconds  Int      @default(0)
+
+  // Performance metrics
+  // Normalized score in [0, 10000]: 9900 * avg(performance_rate)/100
+  // + 100 * completedCourses / publishedCourses. 0 when nothing rated yet.
+  totalPerformancePoints    Float?   @db.Real
+  lastActivityAt            DateTime? @db.Timestamp(6)
+
+  updatedAt                 DateTime @updatedAt @db.Timestamp(6)
+
+  user                      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_user_learning_stats_user")
+  @@map("user_learning_stats")
+}
+
+model UserCoursePerformanceLog {
+  id                    String   @id @db.Text
+  userId                String   @db.Text
+  courseId              String   @db.Text
+  assignmentId          String   @db.Text
+
+  performanceRate       Float?   @db.Real
+  questionsCorrect      Int
+  questionsWrong        Int
+  questionsTotal        Int
+  timeToAnswerSeconds   Int?
+  completionDays        Float?   @db.Real
+  completedAt           DateTime @db.Timestamp(6)
+  completedLate         Boolean  @default(false)
+
+  user                  User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  course                Course   @relation(fields: [courseId], references: [id], onDelete: Cascade)
+
+  @@index([userId], map: "idx_course_perf_user")
+  @@index([courseId], map: "idx_course_perf_course")
+  @@index([completedAt], map: "idx_course_perf_date")
+  @@map("user_course_performance_log")
 }

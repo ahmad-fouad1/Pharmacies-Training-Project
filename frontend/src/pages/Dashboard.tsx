@@ -27,11 +27,11 @@ function formatTimestamp(iso: string) {
   const dayDiff = Math.round(
     (startOfDay(now).getTime() - startOfDay(date).getTime()) / 86_400_000,
   );
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  if (dayDiff === 0) return { row: `today at ${time}`, full: `Today, ${time}` };
-  if (dayDiff === 1) return { row: `yesterday at ${time}`, full: `Yesterday, ${time}` };
-  const day = date.toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
-  return { row: `on ${day} at ${time}`, full: `${day}, ${time}` };
+  const time = date.toLocaleTimeString('ar-EG-u-nu-latn', { hour: '2-digit', minute: '2-digit' });
+  if (dayDiff === 0) return { row: `اليوم الساعة ${time}`, full: `اليوم، ${time}` };
+  if (dayDiff === 1) return { row: `أمس الساعة ${time}`, full: `أمس، ${time}` };
+  const day = date.toLocaleDateString('ar-EG-u-nu-latn', { day: 'numeric', month: 'short', year: 'numeric' });
+  return { row: `في ${day} الساعة ${time}`, full: `${day}، ${time}` };
 }
 
 interface Counts {
@@ -80,7 +80,7 @@ export default function Dashboard() {
       setError('');
     } catch (err) {
       setError(
-        err instanceof Error ? err.message : 'The dashboard data could not be loaded.',
+        err instanceof Error ? err.message : 'تعذّر تحميل بيانات لوحة التحكم.',
       );
     } finally {
       setLoading(false);
@@ -107,38 +107,45 @@ export default function Dashboard() {
     try {
       await api.approveAccountRequest(request.id);
       closeRequestDialog();
-      show(`${request.name} was approved. They can sign in now.`);
+      show(`تم قبول طلب ${request.name}. يمكنه تسجيل الدخول الآن.`);
       notifyDataChanged();
       await loadDashboard();
     } catch (err) {
-      show(err instanceof Error ? err.message : 'The request could not be approved.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر قبول الطلب.', 'error');
       await loadDashboard();
     } finally {
       setBusyId('');
     }
   };
 
-  const firstName = (user?.name ?? 'Admin').split(' ')[0];
+  const firstName = (user?.name ?? 'مدير النظام').split(' ')[0];
   const pendingRequests = counts.pendingRequests ?? 0;
-  const requestWord = pendingRequests === 1 ? 'request' : 'requests';
+  const requestWord =
+    pendingRequests === 1
+      ? 'طلب جديد'
+      : pendingRequests === 2
+        ? 'طلبان جديدان'
+        : pendingRequests <= 10
+          ? 'طلبات جديدة'
+          : 'طلبًا جديدًا';
 
   return (
     <>
       <section className="welcome-section" aria-labelledby="welcomeTitle">
         <div className="welcome-copy">
           <div className="eyebrow">
-            <span className="eyebrow-line" /> PHARMACY LEARNING PORTAL
+            <span className="eyebrow-line" /> بوابة التعلُّم الصيدلي
           </div>
-          <h1 id="welcomeTitle">
-            Welcome back, {firstName}
+          <h1 id="welcomeTitle" dir="auto">
+            مرحبًا بعودتك، {firstName}
             <span className="title-period">.</span>
           </h1>
-          <p>Keep your team learning, growing, and delivering better care.</p>
+          <p>حافظ على استمرار فريقك في التعلُّم والنمو وتقديم رعاية أفضل.</p>
           <div className="welcome-meta">
             <span className="welcome-meta-icon">
               <Icon name="leaf" />
             </span>
-            <span>Small steps in learning. Better outcomes in care.</span>
+            <span>خطوات صغيرة في التعلُّم، نتائج أفضل في الرعاية.</span>
           </div>
         </div>
         <div className="pharmacy-art" aria-hidden="true">
@@ -187,19 +194,19 @@ export default function Dashboard() {
       {error && (
         <div className="dashboard-error" role="alert">
           <Icon name="close" />
-          <span>{error}</span>
+          <span dir="auto">{error}</span>
         </div>
       )}
 
-      <section className="stats-grid" aria-label="Platform summary">
+      <section className="stats-grid" aria-label="ملخص المنصة">
         <Link className="stat-card stat-orange" to="/courses">
           <span className="stat-icon icon-orange">
             <Icon name="book" />
           </span>
           <span className="stat-copy">
             <strong className="stat-number">{counts.courses ?? '—'}</strong>
-            <span className="stat-label">Courses</span>
-            <span className="stat-note">Across the platform</span>
+            <span className="stat-label">الكورسات</span>
+            <span className="stat-note">على مستوى المنصة</span>
           </span>
           <svg className="stat-corner" viewBox="0 0 24 24">
             <use href="#i-arrow" />
@@ -211,8 +218,8 @@ export default function Dashboard() {
           </span>
           <span className="stat-copy">
             <strong className="stat-number">{counts.paths ?? '—'}</strong>
-            <span className="stat-label">Learning paths</span>
-            <span className="stat-note">Structured journeys</span>
+            <span className="stat-label">المسارات التعليمية</span>
+            <span className="stat-note">رحلات تعليمية منظّمة</span>
           </span>
           <svg className="stat-corner" viewBox="0 0 24 24">
             <use href="#i-arrow" />
@@ -224,10 +231,10 @@ export default function Dashboard() {
           </span>
           <span className="stat-copy">
             <strong className="stat-number">{counts.pendingSubmissions ?? '—'}</strong>
-            <span className="stat-label">Review submissions</span>
+            <span className="stat-label">مراجعة التسليمات</span>
             <span className="stat-note note-orange">
               <Icon name="clock" />
-              {counts.pendingSubmissions ?? 0} waiting for review
+              {counts.pendingSubmissions ?? 0} بانتظار المراجعة
             </span>
           </span>
           <svg className="stat-corner" viewBox="0 0 24 24">
@@ -240,93 +247,16 @@ export default function Dashboard() {
           </span>
           <span className="stat-copy">
             <strong className="stat-number">{counts.students ?? '—'}</strong>
-            <span className="stat-label">Users</span>
+            <span className="stat-label">المستخدمون</span>
             <span className="stat-note note-green">
               <Icon name="plus-user" />
-              {pendingRequests} new {requestWord}
+              {pendingRequests} {requestWord}
             </span>
           </span>
           <svg className="stat-corner" viewBox="0 0 24 24">
             <use href="#i-arrow" />
           </svg>
         </Link>
-      </section>
-
-      <section className="quick-section" aria-labelledby="quickTitle">
-        <div className="section-heading">
-          <div>
-            <div className="section-kicker">
-              <span className="section-kicker-mark">✦</span> WORKSPACE SHORTCUTS
-            </div>
-            <h2 id="quickTitle">Quick navigation</h2>
-            <p>Jump straight into the work that matters.</p>
-          </div>
-          <span className="shortcut-hint">
-            <Icon name="arrow" /> Your essential tools, one click away
-          </span>
-        </div>
-        <div className="quick-grid">
-          <Link className="quick-card quick-orange" to="/courses">
-            <span className="quick-icon">
-              <Icon name="book" />
-            </span>
-            <span className="quick-card-body">
-              <strong>Manage courses</strong>
-              <span>Create, edit, and organize training for your pharmacy team.</span>
-              <em>
-                Open courses <Icon name="arrow" />
-              </em>
-            </span>
-            <span className="quick-arrow">
-              <Icon name="arrow" />
-            </span>
-          </Link>
-          <Link className="quick-card quick-green" to="/learning-paths">
-            <span className="quick-icon">
-              <Icon name="path" />
-            </span>
-            <span className="quick-card-body">
-              <strong>Build learning paths</strong>
-              <span>Group courses into structured learning journeys.</span>
-              <em>
-                Explore paths <Icon name="arrow" />
-              </em>
-            </span>
-            <span className="quick-arrow">
-              <Icon name="arrow" />
-            </span>
-          </Link>
-          <Link className="quick-card quick-sand" to="/submissions">
-            <span className="quick-icon">
-              <Icon name="review" />
-            </span>
-            <span className="quick-card-body">
-              <strong>Review submissions</strong>
-              <span>Evaluate work and provide useful learner feedback.</span>
-              <em>
-                Start reviewing <Icon name="arrow" />
-              </em>
-            </span>
-            <span className="quick-arrow">
-              <Icon name="arrow" />
-            </span>
-          </Link>
-          <Link className="quick-card quick-brown" to="/users">
-            <span className="quick-icon">
-              <Icon name="users" />
-            </span>
-            <span className="quick-card-body">
-              <strong>Manage users</strong>
-              <span>Handle staff accounts, access, and approvals.</span>
-              <em>
-                View accounts <Icon name="arrow" />
-              </em>
-            </span>
-            <span className="quick-arrow">
-              <Icon name="arrow" />
-            </span>
-          </Link>
-        </div>
       </section>
 
       <section className="requests-panel" aria-labelledby="requestsTitle">
@@ -336,21 +266,21 @@ export default function Dashboard() {
               <Icon name="plus-user" />
             </span>
             <div>
-              <div className="section-kicker">ACCOUNT APPROVALS</div>
+              <div className="section-kicker">الموافقة على الحسابات</div>
               <h2 id="requestsTitle">
-                Pending account requests{' '}
+                طلبات الحسابات المعلّقة{' '}
                 <span className="pending-count">{pendingRequests}</span>
               </h2>
-              <p>Review new or not-yet-activated staff accounts.</p>
+              <p>راجع حسابات الموظفين الجديدة أو التي لم تُفعّل بعد.</p>
             </div>
           </div>
           <Link className="view-all-link" to="/users">
-            View all requests <Icon name="arrow" />
+            عرض كل الطلبات <Icon name="arrow" />
           </Link>
         </div>
 
         {loading ? (
-          <div className="requests-loading">Loading pending requests…</div>
+          <div className="requests-loading">جارٍ تحميل الطلبات المعلّقة…</div>
         ) : pending.length > 0 ? (
           <div className="request-list" aria-live="polite">
             {pending.map((request, index) => (
@@ -359,16 +289,16 @@ export default function Dashboard() {
                   {initials(request.name)}
                 </div>
                 <div className="request-person">
-                  <strong>{request.name}</strong>
-                  <span>
+                  <strong dir="auto">{request.name}</strong>
+                  <span dir="auto">
                     {request.job?.name ?? '—'} <i>·</i> {request.branch?.name ?? '—'}
                   </span>
-                  <small>Requested {formatTimestamp(request.requestedAt).row}</small>
+                  <small>طُلب {formatTimestamp(request.requestedAt).row}</small>
                 </div>
                 <div className="request-status">
                   <span className="status-pill">
                     <Icon name="clock" />
-                    Awaiting approval
+                    بانتظار الموافقة
                   </span>
                 </div>
                 <div className="request-actions">
@@ -378,7 +308,7 @@ export default function Dashboard() {
                     onClick={() => openRequestDialog(request)}
                   >
                     <Icon name="eye" />
-                    View request
+                    عرض الطلب
                   </button>
                   <button
                     className="button button-accept"
@@ -387,7 +317,7 @@ export default function Dashboard() {
                     onClick={() => void approveRequest(request)}
                   >
                     <Icon name="check" />
-                    Accept
+                    قبول
                   </button>
                 </div>
               </article>
@@ -398,16 +328,16 @@ export default function Dashboard() {
             <span className="empty-icon">
               <Icon name="check" />
             </span>
-            <strong>All caught up!</strong>
-            <p>There are no pending account requests right now.</p>
+            <strong>لا توجد طلبات معلّقة!</strong>
+            <p>لا توجد طلبات حسابات بانتظار الموافقة حاليًا.</p>
           </div>
         )}
       </section>
 
       <footer className="page-footer">
-        <span>Pharmacy Learning Portal</span>
+        <span>بوابة التعلُّم الصيدلي</span>
         <span>
-          <i /> Learning better, caring better.
+          <i /> تعلّم أفضل، رعاية أفضل.
         </span>
       </footer>
 
@@ -426,61 +356,62 @@ export default function Dashboard() {
           <button
             className="dialog-close icon-button"
             type="button"
-            aria-label="Close request details"
+            aria-label="إغلاق تفاصيل الطلب"
             onClick={closeRequestDialog}
           >
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">ACCOUNT REQUEST DETAILS</div>
-          <h2 id="dialogTitle">Review account request</h2>
+          <div className="dialog-eyebrow">تفاصيل طلب الحساب</div>
+          <h2 id="dialogTitle">مراجعة طلب الحساب</h2>
           <p className="dialog-intro">
-            Check the staff member&apos;s information before activating the account.
+            تحقّق من بيانات الموظف قبل تفعيل الحساب.
           </p>
           {dialogRequest && (
             <div className="dialog-user">
               <div className="request-avatar avatar-peach">{initials(dialogRequest.name)}</div>
               <div>
-                <strong>{dialogRequest.name}</strong>
-                <span>
+                <strong dir="auto">{dialogRequest.name}</strong>
+                <span dir="auto">
                   {dialogRequest.job?.name ?? '—'} · {dialogRequest.branch?.name ?? '—'}
                 </span>
               </div>
               <span className="status-pill">
                 <Icon name="clock" />
-                Pending
+                قيد الانتظار
               </span>
             </div>
           )}
           <dl className="detail-grid">
             <div>
-              <dt>Mobile number</dt>
-              <dd>{dialogRequest?.phone ?? '—'}</dd>
+              <dt>رقم الجوال</dt>
+              <dd dir="auto">{dialogRequest?.phone ?? '—'}</dd>
             </div>
             <div>
-              <dt>Gender</dt>
+              <dt>الجنس</dt>
               <dd>
                 {dialogRequest
-                  ? dialogRequest.gender.charAt(0) +
-                    dialogRequest.gender.slice(1).toLowerCase()
+                  ? dialogRequest.gender === 'MALE'
+                    ? 'ذكر'
+                    : 'أنثى'
                   : '—'}
               </dd>
             </div>
             <div>
-              <dt>Request received</dt>
+              <dt>تم استلام الطلب</dt>
               <dd>{dialogRequest ? formatTimestamp(dialogRequest.requestedAt).full : '—'}</dd>
             </div>
           </dl>
           <p className="dialog-note">
             <Icon name="shield" />
-            Accepting creates the student account with the password chosen during signup, so the
-            staff member can sign in right away.
+            عند القبول يتم إنشاء حساب المتدرّب بكلمة المرور التي اختارها أثناء التسجيل، ليتمكن
+            الموظف من تسجيل الدخول فورًا.
           </p>
         </div>
         <div className="dialog-actions">
           <button className="button button-outline" type="button" onClick={closeRequestDialog}>
-            Close
+            إغلاق
           </button>
           <button
             className="button button-accept"
@@ -489,7 +420,7 @@ export default function Dashboard() {
             onClick={() => dialogRequest && void approveRequest(dialogRequest)}
           >
             <Icon name="check" />
-            Accept account
+            قبول الحساب
           </button>
         </div>
       </dialog>

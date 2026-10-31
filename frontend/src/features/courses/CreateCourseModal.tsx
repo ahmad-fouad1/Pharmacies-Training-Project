@@ -3,6 +3,12 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../services/api/client';
 import type { StudentListQuery } from '../../services/api/client';
 import { Icon } from '../../components/ui/Icons';
+import QuestionEditorFields, {
+  emptyQuestionDraft,
+  questionError,
+  questionPayload,
+  type QuestionDraftValue,
+} from './QuestionEditorFields';
 import type {
   CourseRecord,
   CourseStatus,
@@ -21,7 +27,6 @@ const PATH_COURSE_CAP = 50;
 /** Approved cap per create — assignments are sent one request per student. */
 const ASSIGN_CAP = 50;
 const PICKER_PAGE_SIZE = 20;
-const QUESTION_MAX = 8;
 /** One page of this size is enough to prove a group selection is over the cap. */
 const RESOLVE_PAGE_SIZE = ASSIGN_CAP + 1;
 
@@ -38,28 +43,28 @@ const OPTIONS: Record<
 > = {
   assign: {
     icon: 'users',
-    label: 'Assign this course to users or groups',
-    hint: 'Assign to users or groups',
-    title: 'Assign this course',
+    label: 'تعيين هذا الكورس لمستخدمين أو مجموعات',
+    hint: 'تعيين لمستخدمين أو مجموعات',
+    title: 'تعيين هذا الكورس',
     description:
-      'Choose one or more users or groups. Leave everything unchecked to keep it unassigned for now.',
-    save: 'Save assignment',
+      'اختر مستخدمًا واحدًا أو أكثر أو مجموعة أو أكثر. اترك كل الخيارات دون تحديد لإبقاء الكورس بلا تعيين في الوقت الحالي.',
+    save: 'حفظ المهمّة',
   },
   question: {
     icon: 'review',
-    label: 'Add a question to this course',
-    hint: 'Add question',
-    title: 'Add a course question',
-    description: 'Create a multiple-choice question to include with the course.',
-    save: 'Add question',
+    label: 'إضافة سؤال إلى هذا الكورس',
+    hint: 'إضافة سؤال',
+    title: 'إضافة سؤال للكورس',
+    description: 'أنشئ سؤالًا متعدد الخيارات لإضافته إلى الكورس.',
+    save: 'إضافة سؤال',
   },
   path: {
     icon: 'path',
-    label: 'Add this course to a learning path',
-    hint: 'Add to path',
-    title: 'Add course to a path',
-    description: 'Choose one or more existing learning paths for this course.',
-    save: 'Save paths',
+    label: 'إضافة هذا الكورس إلى مسار تعليمي',
+    hint: 'إضافة إلى مسار',
+    title: 'إضافة الكورس إلى مسار',
+    description: 'اختر مسارًا تعليميًا واحدًا أو أكثر من المسارات الموجودة لهذا الكورس.',
+    save: 'حفظ المسارات',
   },
 };
 
@@ -72,21 +77,11 @@ export interface CourseCreateReport {
   failures: string[];
 }
 
-interface QuestionDraft {
+interface QuestionDraft extends QuestionDraftValue {
   key: number;
-  questionText: string;
-  choices: string[];
-  trueAnswer: string;
-  checkpoint: string;
 }
 
-const emptyQuestion = (key: number): QuestionDraft => ({
-  key,
-  questionText: '',
-  choices: ['', ''],
-  trueAnswer: '',
-  checkpoint: '1',
-});
+const emptyQuestion = (key: number): QuestionDraft => ({ ...emptyQuestionDraft(), key });
 
 /** Who receives the course: hand-picked students plus whole groups. */
 interface Criteria {
@@ -132,26 +127,6 @@ function initials(name: string) {
   );
 }
 
-/** Mirrors the checks the create request would fail on, before it is sent. */
-function questionError(item: QuestionDraft) {
-  const named = item.choices.map((choice) => choice.trim()).filter(Boolean);
-  if (item.questionText.trim().length < 3) {
-    return 'Each question needs at least 3 characters.';
-  }
-  if (named.length < 2) return 'Each question needs at least two answer choices.';
-  if (new Set(named).size !== named.length) {
-    return 'Answer choices within a question must differ.';
-  }
-  if (!item.trueAnswer.trim() || !named.includes(item.trueAnswer.trim())) {
-    return 'Mark the correct answer for each question.';
-  }
-  const checkpoint = Number(item.checkpoint);
-  if (!Number.isInteger(checkpoint) || checkpoint < 1 || checkpoint > 50) {
-    return 'Checkpoint must be a whole number of minutes between 1 and 50.';
-  }
-  return '';
-}
-
 export default function CreateCourseModal({
   open,
   onClose,
@@ -170,6 +145,8 @@ export default function CreateCourseModal({
   const [videoMinutes, setVideoMinutes] = useState('');
   const [defaultDuration, setDefaultDuration] = useState('7');
   const [status, setStatus] = useState<CourseStatus>('PUBLISHED');
+  const [detecting, setDetecting] = useState(false);
+  const [detectError, setDetectError] = useState('');
 
   /** Which secondary window is on top; null keeps only the create window. */
   const [activeOption, setActiveOption] = useState<OptionKind | null>(null);
@@ -192,6 +169,7 @@ export default function CreateCourseModal({
   const [draftCriteria, setDraftCriteria] = useState<Criteria>(EMPTY_CRITERIA);
   const [assignedUsers, setAssignedUsers] = useState<StudentListItem[]>([]);
   const [resolving, setResolving] = useState(false);
+  const [skippingPolicy, setSkippingPolicy] = useState<'ALLOWED' | 'NOT_ALLOWED'>('NOT_ALLOWED');
 
   const [pathTerm, setPathTerm] = useState('');
   const [paths, setPaths] = useState<LearningPathListItem[]>([]);
@@ -263,6 +241,130 @@ export default function CreateCourseModal({
     setBusy(false);
   };
 
+  /** Probes the pasted URL for its true duration and fills the minutes field. */
+  const detectDuration = () => {
+    const url = videoUrl.trim();
+    if (!url) {
+      setDetectError('الصق رابط الفيديو أولًا.');
+      return;
+    }
+    // YouTube embed: spin up a hidden IFrame player, read getDuration on ready.
+    const youtube = /(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([\w-]{6,})/.exec(url);
+    if (youtube) {
+      setDetecting(true);
+      setDetectError('');
+      const container = document.createElement('div');
+      container.style.position = 'absolute';
+      container.style.left = '-9999px';
+      container.style.width = '1px';
+      container.style.height = '1px';
+      container.style.overflow = 'hidden';
+      document.body.appendChild(container);
+
+      const iframe = document.createElement('iframe');
+      iframe.src = `https://www.youtube.com/embed/${youtube[1]}?enablejsapi=1`;
+      iframe.style.border = '0';
+      container.appendChild(iframe);
+
+      let timedOut = false;
+      const timeout = window.setTimeout(() => {
+        timedOut = true;
+        setDetecting(false);
+        setDetectError('لم يتم تحميل الفيديو في الوقت المحدد — حاول مرة أخرى أو أدخل المدة يدويًا.');
+        document.body.removeChild(container);
+      }, 15_000);
+
+      const cleanup = () => {
+        if (timedOut) return;
+        window.clearTimeout(timeout);
+        setDetecting(false);
+        document.body.removeChild(container);
+      };
+
+      const w = window as any;
+      const attach = () => {
+        if (timedOut) return;
+        try {
+          const player = new w.YT.Player(iframe, {
+            events: {
+              onReady: () => {
+                if (timedOut) return;
+                const seconds = player.getDuration();
+                if (seconds > 0) {
+                  const mins = Math.round(seconds / 60);
+                  setVideoMinutes(String(mins));
+                  setDetectError('');
+                } else {
+                  setDetectError('تعذّر تحديد مدة الفيديو.');
+                }
+                cleanup();
+              },
+              onError: () => {
+                if (timedOut) return;
+                setDetectError('لا يمكن تضمين هذا الفيديو أو أنه غير متاح.');
+                cleanup();
+              },
+            },
+          });
+        } catch {
+          setDetectError('تعذّر تحميل مشغّل يوتيوب.');
+          cleanup();
+        }
+      };
+
+      if (w.YT?.Player) {
+        attach();
+      } else {
+        (w as any).onYouTubeIframeAPIReady = attach;
+        if (!document.querySelector('script[data-yt-iframe-api]')) {
+          const tag = document.createElement('script');
+          tag.src = 'https://www.youtube.com/iframe_api';
+          tag.dataset.ytIframeApi = 'true';
+          document.head.appendChild(tag);
+        }
+      }
+      return;
+    }
+
+    // Direct file URL: create a hidden <video>, wait for loadedmetadata.
+    if (/^https?:\/\/\S+\.(mp4|webm|ogg|m4v)(\?\S*)?$/i.test(url)) {
+      setDetecting(true);
+      setDetectError('');
+      const v = document.createElement('video');
+      v.preload = 'metadata';
+      v.muted = true;
+      v.src = url;
+      let done = false;
+      const timeout = window.setTimeout(() => {
+        done = true;
+        setDetecting(false);
+        setDetectError('لم يستجب الملف في الوقت المحدد — حاول مرة أخرى أو أدخل المدة يدويًا.');
+      }, 10_000);
+      v.addEventListener('loadedmetadata', () => {
+        if (done) return;
+        window.clearTimeout(timeout);
+        const secs = v.duration;
+        if (Number.isFinite(secs) && secs > 0) {
+          setVideoMinutes(String(Math.round(secs / 60)));
+          setDetectError('');
+        } else {
+          setDetectError('تعذّرت قراءة مدة الملف.');
+        }
+        setDetecting(false);
+      });
+      v.addEventListener('error', () => {
+        if (done) return;
+        window.clearTimeout(timeout);
+        setDetectError('تعذّر على المتصفح تحميل ملف الفيديو هذا.');
+        setDetecting(false);
+      });
+      document.body.appendChild(v);
+      return;
+    }
+
+    setDetectError('المدعوم هو روابط يوتيوب وملفات الفيديو المباشرة (mp4/webm/ogg) فقط.');
+  };
+
   const loadUsers = (term: string, page: number) => {
     setUserLoading(true);
     setUserError('');
@@ -280,7 +382,7 @@ export default function CreateCourseModal({
         setUserTotal(result.meta.total);
         setUserPage(page);
       })
-      .catch((err) => setUserError(message(err, 'The user list could not be loaded.')))
+      .catch((err) => setUserError(message(err, 'تعذّر تحميل قائمة المستخدمين.')))
       .finally(() => setUserLoading(false));
   };
 
@@ -296,7 +398,7 @@ export default function CreateCourseModal({
         setPathTotal(result.meta.total);
         setPathPage(page);
       })
-      .catch((err) => setPathError(message(err, 'The learning paths could not be loaded.')))
+      .catch((err) => setPathError(message(err, 'تعذّر تحميل المسارات التعليمية.')))
       .finally(() => setPathLoading(false));
   };
 
@@ -324,7 +426,7 @@ export default function CreateCourseModal({
         setReferenceState('ready');
       })
       .catch((err) => {
-        setReferenceError(message(err, 'The branch and job lists could not be loaded.'));
+        setReferenceError(message(err, 'تعذّر تحميل قائمتي الفروع والمسميات الوظيفية.'));
         setReferenceState('error');
       });
   }, [activeOption, referenceState]);
@@ -360,7 +462,7 @@ export default function CreateCourseModal({
   const togglePicked = (student: StudentListItem) => {
     const picked = draftCriteria.picked.some((item) => item.id === student.id);
     if (!picked && draftCriteria.picked.length >= ASSIGN_CAP) {
-      setUserError(`Only ${ASSIGN_CAP} students can be assigned in one creation.`);
+      setUserError(`يمكن تعيين ${ASSIGN_CAP} متدرّبًا فقط في عملية إنشاء واحدة.`);
       return;
     }
     setUserError('');
@@ -407,7 +509,7 @@ export default function CreateCourseModal({
       const resolved = await resolveCriteria(draftCriteria);
       if (resolved.length > ASSIGN_CAP) {
         setUserError(
-          `That selection matches more than ${ASSIGN_CAP} active students. Narrow the groups or pick individual users.`,
+          `هذا التحديد يطابق أكثر من ${ASSIGN_CAP} متدرّبًا نشطًا. قلّل المجموعات أو اختر المتدرّبين بشكل فردي.`,
         );
         return;
       }
@@ -415,7 +517,7 @@ export default function CreateCourseModal({
       setAssignedUsers(resolved);
       setActiveOption(null);
     } catch (err) {
-      setUserError(message(err, 'The matching students could not be loaded.'));
+      setUserError(message(err, 'تعذّر تحميل المتدرّبين المطابقين.'));
     } finally {
       setResolving(false);
     }
@@ -441,73 +543,39 @@ export default function CreateCourseModal({
     setActiveOption(null);
   };
 
-  const patchDraft = (patch: Partial<QuestionDraft>) => {
+  const changeDraft = (next: QuestionDraftValue) => {
     setDraftError('');
-    setDraft((current) => ({ ...current, ...patch }));
-  };
-
-  const patchDraftChoice = (index: number, value: string) => {
-    setDraftError('');
-    setDraft((current) => {
-      const choices = current.choices.map((choice, position) =>
-        position === index ? value : choice,
-      );
-      // The marked answer follows the text it points at, or it stops
-      // matching any choice once that choice is edited.
-      const trueAnswer =
-        current.trueAnswer === current.choices[index] ? value : current.trueAnswer;
-      return { ...current, choices, trueAnswer };
-    });
-  };
-
-  const addDraftChoice = () => {
-    setDraft((current) =>
-      current.choices.length < QUESTION_MAX
-        ? { ...current, choices: [...current.choices, ''] }
-        : current,
-    );
-  };
-
-  const removeDraftChoice = (index: number) => {
-    setDraft((current) => {
-      if (current.choices.length <= 2) return current;
-      const removed = current.choices[index];
-      return {
-        ...current,
-        choices: current.choices.filter((_, position) => position !== index),
-        trueAnswer: current.trueAnswer === removed ? '' : current.trueAnswer,
-      };
-    });
+    setDraft((current) => ({ ...current, ...next }));
   };
 
   const validate = () => {
     const next: FieldErrors = {};
     const trimmedTitle = title.trim();
     if (trimmedTitle.length < 3 || trimmedTitle.length > TITLE_MAX) {
-      next.title = `Use between 3 and ${TITLE_MAX} characters.`;
+      next.title = `يجب أن يكون العنوان بين 3 و ${TITLE_MAX} حرفًا.`;
     }
     if (!description.trim()) {
-      next.description = 'A description is required.';
+      next.description = 'الوصف حقل مطلوب.';
     } else if (description.trim().length > DESCRIPTION_MAX) {
-      next.description = `Keep the description under ${DESCRIPTION_MAX} characters.`;
+      next.description = `يجب ألا يتجاوز الوصف ${DESCRIPTION_MAX} حرفًا.`;
     }
     const url = videoUrl.trim();
     if (!url) {
-      next.videoUrl = 'Paste the video URL for this course.';
+      next.videoUrl = 'الصق رابط الفيديو لهذا الكورس.';
     } else if (!/^https:\/\/\S+$/.test(url) && !/^http:\/\/\S+$/.test(url)) {
-      next.videoUrl = 'The link must start with http:// or https://.';
+      next.videoUrl = 'يجب أن يكون رابطًا يبدأ بـ http أو https.';
     } else if (url.length > 500) {
-      next.videoUrl = 'The link is too long (500 characters max).';
+      next.videoUrl = 'الرابط طويل جدًا (500 حرف كحد أقصى).';
     }
     if (videoMinutes !== '') {
       const minutes = Number(videoMinutes);
       if (!Number.isInteger(minutes) || minutes < 0 || minutes > 1440) {
-        next.videoMinutes = 'Enter whole minutes between 0 and 1440.';
+        next.videoMinutes = 'أدخل عددًا صحيحًا من الدقائق بين 0 و 1440.';
       }
     }
     const days = Number(defaultDuration);
     if (!Number.isInteger(days) || days < 1 || days > DEFAULT_DURATION_MAX) {
-      next.defaultDuration = `Enter whole days between 1 and ${DEFAULT_DURATION_MAX}.`;
+      next.defaultDuration = `أدخل عددًا صحيحًا من الأيام بين 1 و ${DEFAULT_DURATION_MAX}.`;
     }
     for (const item of questions) {
       const problem = questionError(item);
@@ -530,7 +598,7 @@ export default function CreateCourseModal({
     const minutes = videoMinutes === '' ? null : Number(videoMinutes);
 
     setBusy(true);
-    setProgress('Creating the course…');
+    setProgress('جارٍ إنشاء الكورس…');
 
     let course: CourseRecord;
     try {
@@ -550,7 +618,7 @@ export default function CreateCourseModal({
         setErrors((current) => ({ ...current, title: err.message }));
         return;
       }
-      setFormError(message(err, 'The course could not be created.'));
+      setFormError(message(err, 'تعذّر إنشاء الكورس.'));
       return;
     }
 
@@ -567,43 +635,37 @@ export default function CreateCourseModal({
       (item) => item.questionText.trim() && item.choices.some((choice) => choice.trim()),
     );
     for (const [index, item] of drafts.entries()) {
-      setProgress(`Saving question ${index + 1} of ${drafts.length}…`);
+      setProgress(`جارٍ حفظ السؤال ${index + 1} من ${drafts.length}…`);
       try {
-        await api.createQuestion(course.id, {
-          questionText: item.questionText.trim(),
-          choices: item.choices,
-          trueAnswer: item.trueAnswer,
-          checkpoint: Number(item.checkpoint),
-          isActive: true,
-        });
+        await api.createQuestion(course.id, questionPayload(item));
         report.questions += 1;
       } catch (err) {
-        report.failures.push(`question ${index + 1}: ${message(err, 'not saved')}`);
+        report.failures.push(`السؤال ${index + 1}: ${message(err, 'لم يُحفظ')}`);
       }
     }
 
     for (const [index, student] of assignedUsers.entries()) {
-      setProgress(`Assigning to students ${index + 1} of ${assignedUsers.length}…`);
+      setProgress(`جارٍ تعيين المتدرّب ${index + 1} من ${assignedUsers.length}…`);
       try {
-        await api.assignCourse(student.id, course.id);
+        await api.assignCourse(student.id, course.id, skippingPolicy);
         report.assigned += 1;
       } catch (err) {
-        if (err instanceof ApiError && err.code === 'ASSIGNMENT_ALREADY_OPEN') {
+        if (err instanceof ApiError && err.code === 'ASSIGNMENT_ALREADY_EXISTS') {
           report.alreadyOpen += 1;
         } else {
-          report.failures.push(`${student.name}: ${message(err, 'not assigned')}`);
+          report.failures.push(`${student.name}: ${message(err, 'لم يتم التعيين')}`);
         }
       }
     }
 
     for (const [index, target] of selectedPaths.entries()) {
-      setProgress(`Updating learning path ${index + 1} of ${selectedPaths.length}…`);
+      setProgress(`جارٍ تحديث المسار التعليمي ${index + 1} من ${selectedPaths.length}…`);
       try {
         // PUT replaces the whole listing, so the current courses are read back
         // and resent with the new one appended.
         const path = await api.getLearningPath(target.id);
         if (path.courses.length >= PATH_COURSE_CAP) {
-          report.failures.push(`${target.name}: path is full (${PATH_COURSE_CAP} courses)`);
+          report.failures.push(`${target.name}: المسار ممتلئ (${PATH_COURSE_CAP} كورس)`);
           continue;
         }
         if (path.courses.some((entry) => entry.course.id === course.id)) continue;
@@ -620,7 +682,7 @@ export default function CreateCourseModal({
         await api.setPathCourses(target.id, entries);
         report.paths.push(target.name);
       } catch (err) {
-        report.failures.push(`${target.name}: path not updated`);
+        report.failures.push(`${target.name}: لم يتم تحديث المسار`);
       }
     }
 
@@ -637,10 +699,10 @@ export default function CreateCourseModal({
 
   const criteriaChips = [
     ...criteria.branchIds.map(
-      (id) => `Branch: ${branches.find((branch) => branch.id === id)?.name ?? id}`,
+      (id) => `الفرع: ${branches.find((branch) => branch.id === id)?.name ?? id}`,
     ),
-    ...criteria.jobIds.map((id) => `Job: ${jobs.find((job) => job.id === id)?.name ?? id}`),
-    ...criteria.genders.map((gender) => `Gender: ${gender.toLowerCase()}`),
+    ...criteria.jobIds.map((id) => `المسمى الوظيفي: ${jobs.find((job) => job.id === id)?.name ?? id}`),
+    ...criteria.genders.map((gender) => `الجنس: ${gender === 'MALE' ? 'ذكر' : 'أنثى'}`),
   ];
 
   const saveOption = () => {
@@ -687,15 +749,15 @@ export default function CreateCourseModal({
             </span>
             <div className="ccm-heading-copy">
               <div className="ccm-eyebrow">
-                <span className="ccm-eyebrow-dot" /> COURSE SETUP
+                <span className="ccm-eyebrow-dot" /> إعداد الكورس
               </div>
-              <h2 id="ccmTitle">Create New Course</h2>
-              <p id="ccmDescription">Add a training course for your pharmacy team.</p>
+              <h2 id="ccmTitle">إنشاء كورس جديد</h2>
+              <p id="ccmDescription">أضف كورسًا تدريبيًا لفريق الصيدلية.</p>
             </div>
             <button
               className="ccm-close"
               type="button"
-              aria-label="Close course creation"
+              aria-label="إغلاق نافذة إنشاء الكورس"
               disabled={busy}
               onClick={() => dialogRef.current?.close()}
             >
@@ -707,12 +769,13 @@ export default function CreateCourseModal({
             <div className="ccm-form-grid">
               <div className="ccm-field ccm-full">
                 <label htmlFor="ccmTitleInput">
-                  Course title <span className="ccm-required">*</span>
+                  عنوان الكورس <span className="ccm-required">*</span>
                 </label>
                 <input
                   id="ccmTitleInput"
                   className={`ccm-input${errors.title ? ' ccm-input-invalid' : ''}`}
-                  placeholder="e.g. Patient Counseling Essentials"
+                  dir="auto"
+                  placeholder="مثال: أساسيات تقديم المشورة للمرضى"
                   autoComplete="off"
                   maxLength={TITLE_MAX}
                   value={title}
@@ -724,7 +787,7 @@ export default function CreateCourseModal({
               <div className="ccm-field ccm-full">
                 <div className="ccm-label-row">
                   <label htmlFor="ccmDescription">
-                    Description <span className="ccm-required">*</span>
+                    الوصف <span className="ccm-required">*</span>
                   </label>
                   <span className="ccm-counter">
                     {description.length} / {DESCRIPTION_MAX}
@@ -733,7 +796,8 @@ export default function CreateCourseModal({
                 <textarea
                   id="ccmDescription"
                   className={`ccm-textarea${errors.description ? ' ccm-input-invalid' : ''}`}
-                  placeholder="Briefly explain what learners will gain from this course…"
+                  dir="auto"
+                  placeholder="اشرح بإيجاز ما سيكسبه المتدرّبون من هذا الكورس…"
                   maxLength={DESCRIPTION_MAX}
                   rows={3}
                   value={description}
@@ -746,7 +810,7 @@ export default function CreateCourseModal({
 
               <div className="ccm-field ccm-full">
                 <label htmlFor="ccmVideoUrl">
-                  Video URL <span className="ccm-unit">(YouTube or direct video link)</span>
+                  رابط الفيديو <span className="ccm-unit">(يوتيوب أو رابط فيديو مباشر)</span>
                 </label>
                 <div
                   className={`ccm-url-control${errors.videoUrl ? ' ccm-control-invalid' : ''}`}
@@ -755,6 +819,7 @@ export default function CreateCourseModal({
                   <input
                     id="ccmVideoUrl"
                     className="ccm-url-input"
+                    dir="auto"
                     placeholder="https://youtube.com/watch?v=…"
                     autoComplete="off"
                     maxLength={500}
@@ -763,14 +828,14 @@ export default function CreateCourseModal({
                   />
                 </div>
                 <small className="ccm-help">
-                  Paste the course video link. Learners open it from their lesson view.
+                  الصق رابط فيديو الكورس. يفتحه المتدرّبون من شاشة الدرس.
                 </small>
                 {errors.videoUrl && <small className="ccm-invalid">{errors.videoUrl}</small>}
               </div>
 
               <div className="ccm-field ccm-field-duration">
                 <label htmlFor="ccmVideoMinutes">
-                  Video duration <span className="ccm-unit">(min)</span>
+                  مدة الفيديو <span className="ccm-unit">(دقيقة)</span>
                 </label>
                 <div className="ccm-compact-control">
                   <Icon name="clock" />
@@ -785,8 +850,21 @@ export default function CreateCourseModal({
                     value={videoMinutes}
                     onChange={(event) => setVideoMinutes(event.target.value)}
                   />
-                  <span>min</span>
+                  <span>دقيقة</span>
                 </div>
+                <button
+                  className="ccm-detect-btn"
+                  type="button"
+                  disabled={detecting || !videoUrl.trim()}
+                  title="اقرأ المدة الفعلية من رابط الفيديو أعلاه"
+                  onClick={() => detectDuration()}
+                >
+                  <Icon name={detecting ? 'clock' : 'search'} />
+                  {detecting ? 'جارٍ القراءة…' : 'اكتشاف المدة'}
+                </button>
+                {detectError && (
+                  <small className="ccm-invalid">{detectError}</small>
+                )}
                 {errors.videoMinutes && (
                   <small className="ccm-invalid">{errors.videoMinutes}</small>
                 )}
@@ -794,7 +872,7 @@ export default function CreateCourseModal({
 
               <div className="ccm-field">
                 <label htmlFor="ccmDefaultDuration">
-                  Default duration <span className="ccm-unit">(days)</span>{' '}
+                  المدة الافتراضية <span className="ccm-unit">(أيام)</span>{' '}
                   <span className="ccm-required">*</span>
                 </label>
                 <div className="ccm-suffix-control">
@@ -809,7 +887,7 @@ export default function CreateCourseModal({
                     value={defaultDuration}
                     onChange={(event) => setDefaultDuration(event.target.value)}
                   />
-                  <span>days</span>
+                  <span>أيام</span>
                 </div>
                 {errors.defaultDuration && (
                   <small className="ccm-invalid">{errors.defaultDuration}</small>
@@ -818,7 +896,7 @@ export default function CreateCourseModal({
 
               <div className="ccm-field ccm-field-status">
                 <label htmlFor="ccmStatus">
-                  Course status <span className="ccm-required">*</span>
+                  حالة الكورس <span className="ccm-required">*</span>
                 </label>
                 <div className="ccm-select-control">
                   <span className={`ccm-status-dot is-${status.toLowerCase()}`} />
@@ -830,26 +908,26 @@ export default function CreateCourseModal({
                   >
                     {STATUSES.map((value) => (
                       <option key={value} value={value}>
-                        {value}
+                        {value === 'PUBLISHED' ? 'منشور' : value === 'DRAFT' ? 'مسودة' : 'مؤرشف'}
                       </option>
                     ))}
                   </select>
                   <span className="ccm-select-chevron">⌄</span>
                 </div>
-                <small className="ccm-help">New courses are published by default.</small>
+                <small className="ccm-help">الكورسات الجديدة تُنشر بشكل افتراضي.</small>
               </div>
             </div>
 
             <section className="ccm-options-section">
               <div className="ccm-options-heading">
                 <div>
-                  <h3>Optional setup</h3>
-                  <p>Keep it simple now. Add targeting, questions, or a path only when needed.</p>
+                  <h3>إعداد اختياري</h3>
+                  <p>أبقِ الأمر بسيطًا الآن. أضف الاستهداف أو الأسئلة أو مسارًا عند الحاجة فقط.</p>
                 </div>
-                <span className="ccm-optional-tag">OPTIONAL</span>
+                <span className="ccm-optional-tag">اختياري</span>
               </div>
 
-              <div className="ccm-option-toolbar" role="group" aria-label="Additional course options">
+              <div className="ccm-option-toolbar" role="group" aria-label="خيارات إضافية للكورس">
                 {OPTION_ORDER.map((kind) => (
                   <button
                     key={kind}
@@ -862,7 +940,7 @@ export default function CreateCourseModal({
                     aria-pressed={configured[kind]}
                     aria-label={OPTIONS[kind].label}
                     title={`${OPTIONS[kind].hint}${
-                      configured[kind] ? ' — configured, click to edit' : ' — click to configure'
+                      configured[kind] ? ' — تم الإعداد، اضغط للتعديل' : ' — اضغط للإعداد'
                     }`}
                     disabled={busy}
                     onClick={() => openOption(kind)}
@@ -875,8 +953,7 @@ export default function CreateCourseModal({
                 ))}
               </div>
               <p className="ccm-option-hint">
-                Select an icon to configure that option in its own window. Saved details are
-                listed below.
+                اختر أيقونة لإعداد هذا الخيار في نافذة خاصة به. التفاصيل المحفوظة معروضة أدناه.
               </p>
 
               <div className="ccs-options" aria-live="polite">
@@ -888,15 +965,30 @@ export default function CreateCourseModal({
                           <Icon name="users" />
                         </span>
                         <div>
-                          <h4>Assigned users</h4>
+                          <h4>المستخدمون المعيَّنون</h4>
                           <p>
-                            {assignedUsers.length} matching user
-                            {assignedUsers.length === 1 ? '' : 's'}
+                            {assignedUsers.length} {assignedUsers.length === 1 ? 'مستخدم مطابق' : 'مستخدمين مطابقين'}
                           </p>
                         </div>
                       </div>
                       <span className="ccs-count">{assignedUsers.length}</span>
                     </header>
+                    <div className="ccs-skipping-row">
+                      <label className="ccs-skipping-label">تخطي الفيديو للمتدرّبين:</label>
+                      <button
+                        type="button"
+                        className={`ccs-switch ${skippingPolicy === 'ALLOWED' ? 'is-on' : 'is-off'}`}
+                        onClick={() => setSkippingPolicy(skippingPolicy === 'ALLOWED' ? 'NOT_ALLOWED' : 'ALLOWED')}
+                        disabled={busy}
+                        title={skippingPolicy === 'ALLOWED' ? 'يمكن للمتدرّبين التخطي للأمام أو للخلف في الفيديو' : 'لا يمكن للمتدرّبين تخطي الفيديو'}
+                        aria-label="تبديل سياسة تخطي الفيديو"
+                      >
+                        <span className="ccs-switch-handle" />
+                      </button>
+                      <span className={`ccs-switch-status ${skippingPolicy === 'ALLOWED' ? 'status-allowed' : 'status-blocked'}`}>
+                        {skippingPolicy === 'ALLOWED' ? 'مسموح' : 'غير مسموح'}
+                      </span>
+                    </div>
                     {criteriaChips.length > 0 && (
                       <div className="ccs-chips">
                         {criteriaChips.map((chip) => (
@@ -906,18 +998,18 @@ export default function CreateCourseModal({
                     )}
                     <div className="ccs-table ccs-users-table">
                       <div className="ccs-row ccs-row-head">
-                        <span>Name</span>
-                        <span>Job</span>
-                        <span>Branch</span>
+                        <span>الاسم</span>
+                        <span>المسمى الوظيفي</span>
+                        <span>الفرع</span>
                       </div>
                       {assignedUsers.map((student) => (
                         <div className="ccs-row" key={student.id}>
                           <span className="ccs-primary">
                             <span className="ccs-avatar">{initials(student.name)}</span>
-                            <strong>{student.name}</strong>
+                            <strong dir="auto">{student.name}</strong>
                           </span>
-                          <span>{student.job?.name ?? '—'}</span>
-                          <span>{student.branch?.name ?? '—'}</span>
+                          <span dir="auto">{student.job?.name ?? '—'}</span>
+                          <span dir="auto">{student.branch?.name ?? '—'}</span>
                         </div>
                       ))}
                     </div>
@@ -932,8 +1024,8 @@ export default function CreateCourseModal({
                           <Icon name="review" />
                         </span>
                         <div>
-                          <h4>Questions added</h4>
-                          <p>Question text and correct answer</p>
+                          <h4>الأسئلة المضافة</h4>
+                          <p>نص السؤال والإجابة الصحيحة</p>
                         </div>
                       </div>
                       <span className="ccs-count">{questions.length}</span>
@@ -941,16 +1033,16 @@ export default function CreateCourseModal({
                     <div className="ccs-table ccs-questions-table">
                       <div className="ccs-row ccs-row-head">
                         <span />
-                        <span>Question</span>
-                        <span>True answer</span>
+                        <span>السؤال</span>
+                        <span>الإجابة الصحيحة</span>
                       </div>
                       {questions.map((item, index) => (
                         <div className="ccs-row" key={item.key}>
                           <span className="ccs-index">{index + 1}</span>
-                          <span className="ccs-question-text">
+                          <span className="ccs-question-text" dir="auto">
                             {item.questionText}
                           </span>
-                          <span className="ccs-answer">
+                          <span className="ccs-answer" dir="auto">
                             {item.trueAnswer}
                           </span>
                         </div>
@@ -970,16 +1062,16 @@ export default function CreateCourseModal({
                           <Icon name="path" />
                         </span>
                         <div>
-                          <h4>Added to learning paths</h4>
-                          <p>Existing paths that include this course</p>
+                          <h4>مضاف إلى مسارات تعليمية</h4>
+                          <p>المسارات الموجودة التي تتضمن هذا الكورس</p>
                         </div>
                       </div>
                       <span className="ccs-count">{selectedPaths.length}</span>
                     </header>
                     <div className="ccs-table ccs-paths-table">
                       <div className="ccs-row ccs-row-head">
-                        <span>Path name</span>
-                        <span>Number of courses</span>
+                        <span>اسم المسار</span>
+                        <span>عدد الكورسات</span>
                       </div>
                       {selectedPaths.map((path) => (
                         <div className="ccs-row" key={path.id}>
@@ -987,10 +1079,10 @@ export default function CreateCourseModal({
                             <span className="ccs-path-icon">
                               <Icon name="path" />
                             </span>
-                            <strong>{path.name}</strong>
+                            <strong dir="auto">{path.name}</strong>
                           </span>
                           <span className="ccs-path-count">
-                            {path.courseCount} <small>courses</small>
+                            {path.courseCount} <small>كورس</small>
                           </span>
                         </div>
                       ))}
@@ -1010,7 +1102,7 @@ export default function CreateCourseModal({
 
           <footer className="ccm-footer">
             <span className="ccm-required-note">
-              <span className="ccm-required">*</span> Required fields
+              <span className="ccm-required">*</span> حقول مطلوبة
               {progress ? ` · ${progress}` : ''}
             </span>
             <div className="ccm-footer-actions">
@@ -1020,11 +1112,11 @@ export default function CreateCourseModal({
                 disabled={busy}
                 onClick={() => dialogRef.current?.close()}
               >
-                Cancel
+                إلغاء
               </button>
               <button className="ccm-primary" type="submit" disabled={busy}>
                 <Icon name="check" />
-                <span>{busy ? 'Creating…' : 'Create Course'}</span>
+                <span>{busy ? 'جارٍ الإنشاء…' : 'إنشاء الكورس'}</span>
               </button>
             </div>
           </footer>
@@ -1057,7 +1149,7 @@ export default function CreateCourseModal({
               <button
                 className="ccm-close cco-close"
                 type="button"
-                aria-label="Close this window"
+                aria-label="إغلاق هذه النافذة"
                 disabled={resolving}
                 onClick={() => optionRef.current?.close()}
               >
@@ -1070,16 +1162,17 @@ export default function CreateCourseModal({
                 <>
                   <section className="cco-group">
                     <h3>
-                      Specific users
+                      مستخدمون محدّدون
                       <span>
-                        {draftCriteria.picked.length} picked · {ASSIGN_CAP} max
+                        {draftCriteria.picked.length} محدّد · {ASSIGN_CAP} كحد أقصى
                       </span>
                     </h3>
                     <label className="ccm-picker-search">
                       <Icon name="search" />
                       <input
                         type="search"
-                        placeholder="Search users by name…"
+                        dir="auto"
+                        placeholder="ابحث بالاسم…"
                         autoComplete="off"
                         maxLength={120}
                         value={userTerm}
@@ -1090,9 +1183,9 @@ export default function CreateCourseModal({
                       <div className="ccm-data-table">
                         <div className="ccm-data-head">
                           <span />
-                          <span>Name</span>
-                          <span>Job</span>
-                          <span>Branch</span>
+                          <span>الاسم</span>
+                          <span>المسمى الوظيفي</span>
+                          <span>الفرع</span>
                         </div>
                         {users.map((student) => {
                           const checked = draftCriteria.picked.some(
@@ -1111,24 +1204,24 @@ export default function CreateCourseModal({
                                 {checked && <Icon name="check" />}
                               </span>
                               <span className="ccm-cell-name">
-                                <b>{student.name}</b>
-                                <small>{student.phone}</small>
+                                <b dir="auto">{student.name}</b>
+                                <small dir="ltr">{student.phone}</small>
                               </span>
-                              <span>{student.job?.name ?? '—'}</span>
-                              <span>{student.branch?.name ?? '—'}</span>
+                              <span dir="auto">{student.job?.name ?? '—'}</span>
+                              <span dir="auto">{student.branch?.name ?? '—'}</span>
                             </button>
                           );
                         })}
                         {!userLoading && users.length === 0 && (
-                          <p className="ccm-panel-empty">No active students match that name.</p>
+                          <p className="ccm-panel-empty">لا يوجد متدرّبون نشطون بهذا الاسم.</p>
                         )}
                       </div>
                     </div>
                     <div className="ccm-panel-footer">
                       <span>
                         {userLoading
-                          ? 'Loading students…'
-                          : `Showing ${users.length} of ${userTotal}`}
+                          ? 'جارٍ تحميل المتدرّبين…'
+                          : `عرض ${users.length} من ${userTotal}`}
                       </span>
                       {!userLoading && users.length < userTotal && (
                         <button
@@ -1137,7 +1230,7 @@ export default function CreateCourseModal({
                           disabled={resolving}
                           onClick={() => loadUsers(userTerm.trim(), userPage + 1)}
                         >
-                          Load more users
+                          تحميل المزيد من المستخدمين
                         </button>
                       )}
                     </div>
@@ -1146,7 +1239,7 @@ export default function CreateCourseModal({
                   <div className="cco-groups">
                     <section className="cco-group">
                       <h3>
-                        Branches <span>{branches.length} options</span>
+                        الفروع <span>{branches.length} خيار</span>
                       </h3>
                       <div className="cco-list">
                         {branches.map((branch) => (
@@ -1162,18 +1255,18 @@ export default function CreateCourseModal({
                                 }))
                               }
                             />
-                            <span>{branch.name}</span>
+                            <span dir="auto">{branch.name}</span>
                           </label>
                         ))}
                         {referenceState === 'loading' && (
-                          <p className="ccm-panel-empty">Loading branches…</p>
+                          <p className="ccm-panel-empty">جارٍ تحميل الفروع…</p>
                         )}
                       </div>
                     </section>
 
                     <section className="cco-group">
                       <h3>
-                        Job titles <span>{jobs.length} options</span>
+                        المسميات الوظيفية <span>{jobs.length} خيار</span>
                       </h3>
                       <div className="cco-list">
                         {jobs.map((job) => (
@@ -1189,18 +1282,18 @@ export default function CreateCourseModal({
                                 }))
                               }
                             />
-                            <span>{job.name}</span>
+                            <span dir="auto">{job.name}</span>
                           </label>
                         ))}
                         {referenceState === 'loading' && (
-                          <p className="ccm-panel-empty">Loading job titles…</p>
+                          <p className="ccm-panel-empty">جارٍ تحميل المسميات الوظيفية…</p>
                         )}
                       </div>
                     </section>
 
                     <section className="cco-group">
                       <h3>
-                        Gender <span>{GENDERS.length} options</span>
+                        الجنس <span>{GENDERS.length} خيار</span>
                       </h3>
                       <div className="cco-list">
                         {GENDERS.map((gender) => (
@@ -1216,7 +1309,7 @@ export default function CreateCourseModal({
                                 }))
                               }
                             />
-                            <span className="cco-gender">{gender.toLowerCase()}</span>
+                            <span className="cco-gender">{gender === 'MALE' ? 'ذكر' : 'أنثى'}</span>
                           </label>
                         ))}
                       </div>
@@ -1224,8 +1317,8 @@ export default function CreateCourseModal({
                   </div>
 
                   <p className="cco-note">
-                    Groups are resolved into the active students who match them when you save.
-                    Up to {ASSIGN_CAP} students can be assigned in one creation.
+                    يتم تحويل المجموعات إلى المتدرّبين النشطين المطابقين لها عند الحفظ. يمكن تعيين
+                    ما يصل إلى {ASSIGN_CAP} متدرّبًا في عملية إنشاء واحدة.
                   </p>
                   {(userError || referenceError) && (
                     <p className="cco-validation" role="alert">
@@ -1240,16 +1333,16 @@ export default function CreateCourseModal({
                   {questions.length > 0 && (
                     <section className="cco-added">
                       <h3>
-                        Added to this course <span>{questions.length}</span>
+                        المضافة إلى هذا الكورس <span>{questions.length}</span>
                       </h3>
                       <div className="cco-added-list">
                         {questions.map((item, index) => (
                           <div className="cco-added-row" key={item.key}>
                             <span className="cco-added-number">{index + 1}</span>
                             <span className="cco-added-copy">
-                              <strong>{item.questionText}</strong>
+                              <strong dir="auto">{item.questionText}</strong>
                               <small>
-                                Correct: {item.trueAnswer} · Checkpoint at minute {item.checkpoint}
+                                الإجابة الصحيحة: {item.trueAnswer} · نقطة التحقّق عند الدقيقة {item.checkpoint}
                               </small>
                             </span>
                             <button
@@ -1261,7 +1354,7 @@ export default function CreateCourseModal({
                                 )
                               }
                             >
-                              Remove
+                              إزالة
                             </button>
                           </div>
                         ))}
@@ -1269,97 +1362,12 @@ export default function CreateCourseModal({
                     </section>
                   )}
 
-                  <div className="cco-editor">
-                    <div>
-                      <label className="cco-question-label" htmlFor="ccoQuestionText">
-                        Question text <span className="ccm-required">*</span>
-                      </label>
-                      <textarea
-                        id="ccoQuestionText"
-                        className="ccm-textarea"
-                        placeholder="Write a clear question for learners…"
-                        maxLength={200}
-                        value={draft.questionText}
-                        onChange={(event) => patchDraft({ questionText: event.target.value })}
-                      />
-                    </div>
-
-                    <div>
-                      <div className="cco-answer-head">
-                        <label>
-                          Answer options{' '}
-                          <span className="ccm-unit">(mark the correct answer)</span>
-                        </label>
-                        <button
-                          className="ccm-text-action"
-                          type="button"
-                          disabled={draft.choices.length >= QUESTION_MAX}
-                          onClick={addDraftChoice}
-                        >
-                          Add choice
-                        </button>
-                      </div>
-                      <div className="cco-answers">
-                        {draft.choices.map((choice, position) => {
-                          const correct =
-                            choice.trim() !== '' && draft.trueAnswer === choice.trim();
-                          return (
-                            <div
-                              className={`cco-answer${correct ? ' is-correct' : ''}`}
-                              key={position}
-                            >
-                              <input
-                                type="radio"
-                                name="ccoTrueAnswer"
-                                checked={correct}
-                                onChange={() => patchDraft({ trueAnswer: choice.trim() })}
-                                aria-label={`Mark option ${position + 1} as the correct answer`}
-                              />
-                              <input
-                                className="cco-answer-text"
-                                type="text"
-                                placeholder={`Option ${String.fromCharCode(65 + position)}`}
-                                maxLength={200}
-                                value={choice}
-                                onChange={(event) =>
-                                  patchDraftChoice(position, event.target.value)
-                                }
-                              />
-                              <button
-                                className="cco-answer-remove"
-                                type="button"
-                                aria-label={`Remove option ${position + 1}`}
-                                disabled={draft.choices.length <= 2}
-                                onClick={() => removeDraftChoice(position)}
-                              >
-                                ×
-                              </button>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="cco-meta-row">
-                      <label htmlFor="ccoCheckpoint">
-                        Checkpoint at <span className="ccm-unit">(minutes into the video, 1–50)</span>
-                      </label>
-                      <input
-                        id="ccoCheckpoint"
-                        className="ccm-input"
-                        type="number"
-                        min={1}
-                        max={50}
-                        step={1}
-                        value={draft.checkpoint}
-                        onChange={(event) => patchDraft({ checkpoint: event.target.value })}
-                      />
-                    </div>
-
-                    <p className="cco-validation" aria-live="polite">
-                      {draftError || 'Two choices minimum; mark one as correct.'}
-                    </p>
-                  </div>
+                  <QuestionEditorFields
+                    idPrefix="cco"
+                    draft={draft}
+                    error={draftError}
+                    onChange={changeDraft}
+                  />
                 </>
               )}
 
@@ -1369,7 +1377,8 @@ export default function CreateCourseModal({
                     <Icon name="search" />
                     <input
                       type="search"
-                      placeholder="Search learning paths…"
+                      dir="auto"
+                      placeholder="ابحث عن المسارات التعليمية…"
                       autoComplete="off"
                       maxLength={120}
                       value={pathTerm}
@@ -1393,9 +1402,9 @@ export default function CreateCourseModal({
                             }
                           />
                           <span className="cco-path-copy">
-                            <strong>{path.name}</strong>
+                            <strong dir="auto">{path.name}</strong>
                             <small>
-                              {path.courseCount} courses · {path.assignedStudentCount} learners
+                              {path.courseCount} كورس · {path.assignedStudentCount} متدرّب
                             </small>
                           </span>
                           <Icon name="path" />
@@ -1403,14 +1412,14 @@ export default function CreateCourseModal({
                       );
                     })}
                     {!pathLoading && paths.length === 0 && (
-                      <p className="ccm-panel-empty">No learning paths match that name.</p>
+                      <p className="ccm-panel-empty">لا توجد مسارات تعليمية بهذا الاسم.</p>
                     )}
                   </div>
                   <div className="ccm-panel-footer">
                     <span>
                       {pathLoading
-                        ? 'Loading paths…'
-                        : `Showing ${paths.length} of ${pathTotal} · ${draftPaths.length} selected`}
+                        ? 'جارٍ تحميل المسارات…'
+                        : `عرض ${paths.length} من ${pathTotal} · ${draftPaths.length} محدّد`}
                     </span>
                     {!pathLoading && paths.length < pathTotal && (
                       <button
@@ -1418,13 +1427,12 @@ export default function CreateCourseModal({
                         type="button"
                         onClick={() => loadPaths(pathTerm.trim(), pathPage + 1)}
                       >
-                        Load more paths
+                        تحميل المزيد من المسارات
                       </button>
                     )}
                   </div>
                   <p className="cco-note">
-                    A course can belong to more than one path. The paths are updated when the
-                    course is created.
+                    يمكن أن ينتمي الكورس إلى أكثر من مسار. يتم تحديث المسارات عند إنشاء الكورس.
                   </p>
                   {pathError && (
                     <p className="cco-validation" role="alert">
@@ -1442,11 +1450,11 @@ export default function CreateCourseModal({
                 disabled={resolving}
                 onClick={() => optionRef.current?.close()}
               >
-                Cancel
+                إلغاء
               </button>
               <button className="ccm-primary" type="button" disabled={resolving} onClick={saveOption}>
                 <Icon name="check" />
-                <span>{resolving ? 'Resolving…' : option.save}</span>
+                <span>{resolving ? 'جارٍ التحديد…' : option.save}</span>
               </button>
             </footer>
           </div>

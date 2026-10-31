@@ -15,11 +15,11 @@ async function main() {
   });
 
   const adminJob = await prisma.job.upsert({
-    where: { name: "ADMIN" },
+    where: { name: "AI" },
     update: {},
     create: {
       id: randomUUID(),
-      name: "ADMIN",
+      name: "AI",
     },
   });
 
@@ -32,13 +32,13 @@ async function main() {
     },
   });
 
-  const passwordHash = await hashPassword("Admin123!");
+  const passwordHash = await hashPassword("admin123");
 
   const admin = await prisma.user.upsert({
-    where: { phone: "01000000001" },
+    where: { phone: "01144384386" },
     update: {
-      name: "System Admin",
-      email: "admin@example.com",
+      name: "Ahmed System Admin",
+      email: "ahmedmohamedfouad101@gmail.com",
       passwordHash,
       gender: "MALE",
       jobId: adminJob.id,
@@ -48,10 +48,10 @@ async function main() {
     },
     create: {
       id: randomUUID(),
-      name: "System Admin",
-      email: "admin@example.com",
+      name: "Ahmed System Admin",
+      email: "ahmedmohamedfouad101@gmail.com",
       passwordHash,
-      phone: "01000000001",
+      phone: "01144384386",
       gender: "MALE",
       jobId: adminJob.id,
       status: UserStatus.ACTIVE,
@@ -89,7 +89,7 @@ async function main() {
   console.log("Seed complete.");
   console.log(`Admin login: ${admin.email} or ${admin.phone}`);
   console.log(`Demo student login: ${student.email} or ${student.phone}`);
-  console.log("Demo password for both accounts: Admin123!");
+  console.log("Demo password for both accounts: admin123");
 }
 
 main()

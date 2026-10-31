@@ -5,6 +5,7 @@ import { newId } from "../../lib/ids";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../middleware/error";
+import { recalcAllPerformanceScores } from "../learning-stats/learning-stats.service";
 import type {
   CourseCreateInput,
   CourseFilterQuery,
@@ -88,6 +89,12 @@ export async function createCourse(input: CourseCreateInput) {
     })
     .catch(rethrowDuplicate);
 
+  // A newly PUBLISHED course changes the consistency-bonus denominator (k),
+  // so stored scores must be recalculated.
+  if (course.status === "PUBLISHED") {
+    await recalcAllPerformanceScores();
+  }
+
   return toCourseDto(course);
 }
 
@@ -166,20 +173,20 @@ export async function getCourseById(id: string) {
       notStartedAssignments: counted.NOT_STARTED ?? 0,
       inProgressAssignments: counted.IN_PROGRESS ?? 0,
       completedAssignments: counted.COMPLETED ?? 0,
-      cancelledAssignments: counted.CANCELLED ?? 0,
+      cancelledAssignments: 0, // hidden assignments are filtered out and not counted
       activeCheckpoints: checkpoints.map((row) => row.checkpoint),
     },
   };
 }
 
 /**
- * Returns the set of user IDs that have (non-cancelled) assignments for a course.
+ * Returns the set of user IDs that have (non-hidden) assignments for a course.
  */
 export async function getCourseAssignedUserIds(courseId: string): Promise<string[]> {
   const assignments = await prisma.userCourseAssignment.findMany({
     where: {
       course_id: courseId,
-      status: { not: 'CANCELLED' },
+      hidden: false,
     },
     select: { user_id: true },
   });
@@ -188,7 +195,7 @@ export async function getCourseAssignedUserIds(courseId: string): Promise<string
 
 /**
  * Students who can still be assigned to this course: students with no
- * non-cancelled assignment for it, so a cancelled one makes them eligible again.
+ * non-hidden assignment for it, so a hidden one makes them eligible again.
  * Filters are the same as GET /students, and `meta.total` counts only matches.
  */
 export async function listCourseNotAssignedUsers(courseId: string, filter: StudentFilterQuery) {
@@ -196,7 +203,7 @@ export async function listCourseNotAssignedUsers(courseId: string, filter: Stude
 
   const where = studentWhere(filter);
   where.courseAssignments = {
-    none: { course_id: courseId, status: { not: "CANCELLED" } },
+    none: { course_id: courseId, hidden: false },
   };
 
   const [total, students] = await Promise.all([
@@ -214,7 +221,13 @@ export async function listCourseNotAssignedUsers(courseId: string, filter: Stude
 }
 
 export async function updateCourse(id: string, patch: CourseUpdateInput) {
-  await requireCourse(id);
+  const existing = await prisma.course.findUnique({
+    where: { id },
+    select: { status: true },
+  });
+  if (!existing) {
+    throw new AppError(404, "COURSE_NOT_FOUND", "The requested course was not found.");
+  }
 
   const data: Prisma.CourseUpdateInput = {};
   if (patch.title !== undefined) data.title = patch.title;
@@ -230,6 +243,14 @@ export async function updateCourse(id: string, patch: CourseUpdateInput) {
   const course = await prisma.course
     .update({ where: { id }, data, select: courseSelect })
     .catch(rethrowDuplicate);
+
+  // Status transitions change the consistency-bonus denominator (k), so
+  // stored scores must be recalculated.
+  const statusChanged =
+    patch.status !== undefined && patch.status !== existing.status;
+  if (statusChanged) {
+    await recalcAllPerformanceScores();
+  }
 
   return toCourseDto(course);
 }

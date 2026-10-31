@@ -5,7 +5,12 @@ import { env } from "../../config/env";
 import { sendEmail, escapeHtml } from "../../lib/mailer";
 import { hashPassword } from "../../lib/password";
 import { prisma } from "../../lib/prisma";
+import type { ApiRole } from "../../lib/roles";
+import { isLearnerRole } from "../../lib/roles";
 import { AppError } from "../../middleware/error";
+import { getMyDashboard } from "../assignments/assignment.service";
+import { getUserLearningStats } from "../learning-stats/learning-stats.service";
+import { studentSelect } from "../students/student.service";
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -130,6 +135,38 @@ export async function createUser(input: unknown) {
   return { request, notification };
 }
 
+/**
+ * One learner's statistics page as another account sees it. The dashboard and the
+ * stats come from the same services the `/me` routes use, so the score and rank
+ * arithmetic is never forked for the viewer.
+ */
+export async function getUserProfile(
+  id: string,
+  viewer: { role: ApiRole; branchId: string },
+) {
+  const user = await prisma.user.findUnique({
+    where: { id },
+    select: { ...studentSelect, branchId: true },
+  });
+
+  // A manager is pinned to their own branch, and an id outside it is reported as
+  // missing rather than forbidden so the response leaks nothing about other branches.
+  if (
+    !user ||
+    !isLearnerRole(user.role) ||
+    (viewer.role === "MANAGER" && user.branchId !== viewer.branchId)
+  ) {
+    throw new AppError(404, "USER_NOT_FOUND", "The requested learner was not found.");
+  }
+
+  const [dashboard, stats] = await Promise.all([
+    getMyDashboard(id),
+    getUserLearningStats(id),
+  ]);
+
+  return { user, dashboard, stats };
+}
+
 async function notifyActiveAdmins(request: { name: string; phone: string }) {
   const admins = await prisma.user.findMany({
     where: {
@@ -161,21 +198,23 @@ async function notifyActiveAdmins(request: { name: string; phone: string }) {
   const safeName = escapeHtml(request.name);
   const safePhone = escapeHtml(request.phone);
   const safeUrl = escapeHtml(reviewUrl);
-  const subject = "New student account request awaiting approval";
+  const subject = "طلب حساب متدرّب جديد بانتظار الموافقة";
   const text = [
-    "A new student signup request is awaiting approval.",
-    `Name: ${request.name}`,
-    `Phone: ${request.phone}`,
-    `Account requests page: ${reviewUrl}`,
-    "Opening the link does not approve the request.",
+    "يوجد طلب تسجيل حساب متدرّب جديد بانتظار الموافقة.",
+    `الاسم: ${request.name}`,
+    `رقم الهاتف: ${request.phone}`,
+    `صفحة طلبات إنشاء الحسابات: ${reviewUrl}`,
+    "فتح الرابط لا يعني الموافقة على الطلب.",
   ].join("\n");
   const html = `
-    <h2>New student account request awaiting approval</h2>
-    <p>A student has signed up and is waiting for their account to be approved.</p>
-    <p><strong>Name:</strong> ${safeName}</p>
-    <p><strong>Phone:</strong> ${safePhone}</p>
-    <p><a href="${safeUrl}">Open account requests</a></p>
-    <p>Opening this link does not approve the request.</p>
+    <div dir="rtl" lang="ar">
+      <h2>طلب حساب متدرّب جديد بانتظار الموافقة</h2>
+      <p>قام متدرّب بإنشاء حساب وينتظر الموافقة عليه.</p>
+      <p><strong>الاسم:</strong> ${safeName}</p>
+      <p><strong>رقم الهاتف:</strong> ${safePhone}</p>
+      <p><a href="${safeUrl}">فتح طلبات إنشاء الحسابات</a></p>
+      <p>فتح هذا الرابط لا يعني الموافقة على الطلب.</p>
+    </div>
   `;
 
   const results = await Promise.allSettled(

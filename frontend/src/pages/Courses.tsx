@@ -19,17 +19,17 @@ type StatusFilter = 'ALL' | CourseStatus;
 type SortKey = 'title' | 'users' | 'duration' | 'status';
 
 const FILTERS: Array<{ value: StatusFilter; label: string }> = [
-  { value: 'ALL', label: 'All' },
-  { value: 'DRAFT', label: 'Draft' },
-  { value: 'PUBLISHED', label: 'Published' },
-  { value: 'ARCHIVED', label: 'Archived' },
+  { value: 'ALL', label: 'الكل' },
+  { value: 'DRAFT', label: 'مسودة' },
+  { value: 'PUBLISHED', label: 'منشور' },
+  { value: 'ARCHIVED', label: 'مؤرشف' },
 ];
 
 const SORTS: Array<{ key: SortKey; label: string }> = [
-  { key: 'title', label: 'Course title' },
-  { key: 'users', label: 'Enrolled users' },
-  { key: 'duration', label: 'Default duration' },
-  { key: 'status', label: 'Status' },
+  { key: 'title', label: 'عنوان الكورس' },
+  { key: 'users', label: 'المسجَّلون' },
+  { key: 'duration', label: 'المدة الافتراضية' },
+  { key: 'status', label: 'الحالة' },
 ];
 
 // The API has no course category, so the row icon is derived from the id and
@@ -128,7 +128,7 @@ export default function Courses() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Unable to load courses.');
+          setError(err instanceof Error ? err.message : 'تعذّر تحميل الكورسات.');
         }
       })
       .finally(() => {
@@ -180,9 +180,16 @@ export default function Courses() {
     setPage(1);
   };
 
-  const comingSoon = (label: string) => show(`${label} arrives in the next build phase.`);
+  const comingSoon = (label: string) => show(`${label} ستتوفّر في مرحلة التطوير القادمة.`);
 
-  const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
+  const plural = (count: number, word: string) =>
+    count === 1
+      ? `${word} واحد`
+      : count === 2
+        ? `${word}ان`
+        : count <= 10
+          ? `${count} ${word === 'سؤال' ? 'أسئلة' : `${word}ين`}`
+          : `${count} ${word}ًا`;
 
   // Creation is several requests (course, questions, assignments, path edits),
   // so the report decides whether the result is a clean success or a partial one.
@@ -191,17 +198,17 @@ export default function Courses() {
     setReload((current) => current + 1);
     notifyDataChanged();
 
-    const parts = [`“${report.course.title}” created`];
-    if (report.assigned) parts.push(`assigned to ${plural(report.assigned, 'student')}`);
-    if (report.alreadyOpen) parts.push(`${plural(report.alreadyOpen, 'student')} already had it open`);
-    if (report.questions) parts.push(`${plural(report.questions, 'question')} added`);
-    if (report.paths.length) parts.push(`in ${report.paths.join(', ')}`);
+    const parts = [`تم إنشاء “${report.course.title}”`];
+    if (report.assigned) parts.push(`تم تعيينه لـ ${plural(report.assigned, 'متدرّب')}`);
+    if (report.alreadyOpen) parts.push(`كان مفتوحًا بالفعل لدى ${plural(report.alreadyOpen, 'متدرّب')}`);
+    if (report.questions) parts.push(`تمت إضافة ${plural(report.questions, 'سؤال')}`);
+    if (report.paths.length) parts.push(`في ${report.paths.join('، ')}`);
     const summary = parts.join(' · ');
 
     if (report.failures.length) {
-      const detail = report.failures.slice(0, 2).join('; ');
-      const extra = report.failures.length > 2 ? ` (+${report.failures.length - 2} more)` : '';
-      show(`${summary}. Not completed: ${detail}${extra}`, 'error');
+      const detail = report.failures.slice(0, 2).join('؛ ');
+      const extra = report.failures.length > 2 ? ` (+${report.failures.length - 2} أخرى)` : '';
+      show(`${summary}. لم يكتمل: ${detail}${extra}`, 'error');
     } else {
       show(summary);
     }
@@ -214,9 +221,15 @@ export default function Courses() {
       kind: 'course',
       id: course.id,
       title: course.title,
-      description: course.description?.trim() || 'No description provided.',
-      metaLabel: `${course.defaultDurationDays} ${
-        course.defaultDurationDays === 1 ? 'day' : 'days'
+      description: course.description?.trim() || 'لا يوجد وصف.',
+      metaLabel: `${
+        course.defaultDurationDays === 1
+          ? 'يوم واحد'
+          : course.defaultDurationDays === 2
+            ? 'يومان'
+            : course.defaultDurationDays <= 10
+              ? `${course.defaultDurationDays} أيام`
+              : `${course.defaultDurationDays} يومًا`
       }`,
       metaIcon: 'calendar',
     });
@@ -230,17 +243,17 @@ export default function Courses() {
     notifyDataChanged();
 
     const parts = [`“${report.title}”`];
-    if (report.assigned) parts.push(`assigned to ${plural(report.assigned, 'student')}`);
+    if (report.assigned) parts.push(`تم تعيينه لـ ${plural(report.assigned, 'متدرّب')}`);
     const changed = parts.length > 1;
     if (report.alreadyAssigned) {
-      parts.push(`${plural(report.alreadyAssigned, 'user')} already had it`);
+      parts.push(`كان موجودًا بالفعل لدى ${plural(report.alreadyAssigned, 'متدرّب')}`);
     }
-    const summary = changed ? parts.join(' · ') : `No new assignments for ${parts[0]}`;
+    const summary = changed ? parts.join(' · ') : `لا توجد تعيينات جديدة لـ ${parts[0]}`;
 
     if (report.failures.length) {
-      const detail = report.failures.slice(0, 2).join('; ');
-      const extra = report.failures.length > 2 ? ` (+${report.failures.length - 2} more)` : '';
-      show(`${summary}. Not completed: ${detail}${extra}`, 'error');
+      const detail = report.failures.slice(0, 2).join('؛ ');
+      const extra = report.failures.length > 2 ? ` (+${report.failures.length - 2} أخرى)` : '';
+      show(`${summary}. لم يكتمل: ${detail}${extra}`, 'error');
     } else {
       show(summary);
     }
@@ -255,22 +268,22 @@ export default function Courses() {
       <section className="course-hero" aria-labelledby="coursePageTitle">
         <div className="course-hero-copy">
           <div className="course-breadcrumb">
-            <Link to="/dashboard">Dashboard</Link>
+            <Link to="/dashboard">لوحة التحكم</Link>
             <Icon name="chevron" />
-            <span>Courses</span>
+            <span>الكورسات</span>
           </div>
           <div className="eyebrow">
-            <span className="eyebrow-line" /> COURSE MANAGEMENT
+            <span className="eyebrow-line" /> إدارة الكورسات
           </div>
           <h1 id="coursePageTitle">
-            Courses<span className="title-period">.</span>
+            الكورسات<span className="title-period">.</span>
           </h1>
-          <p>Create, organize, and manage training courses for your pharmacy team.</p>
+          <p>أنشئ الكورسات التدريبية لفريق الصيدلية ونظّمها وأدرها.</p>
           <div className="course-hero-note">
             <span className="hero-note-icon">
               <Icon name="sparkles" />
             </span>
-            One organized place for every learning journey.
+            مكان واحد منظّم لكل رحلة تعليمية.
           </div>
         </div>
         <div className="course-illustration" aria-hidden="true">
@@ -316,9 +329,9 @@ export default function Courses() {
         </div>
       </section>
 
-      <section className="course-panel" aria-label="Course list">
+      <section className="course-panel" aria-label="قائمة الكورسات">
         <div className="course-toolbar">
-          <div className="course-filters" role="group" aria-label="Filter courses by status">
+          <div className="course-filters" role="group" aria-label="تصفية الكورسات حسب الحالة">
             {FILTERS.map((filter) => {
               const selected = statusFilter === filter.value;
               return (
@@ -344,7 +357,8 @@ export default function Courses() {
                 id="courseSearch"
                 ref={searchRef}
                 type="search"
-                placeholder="Search courses..."
+                dir="auto"
+                placeholder="ابحث في الكورسات…"
                 autoComplete="off"
                 maxLength={120}
                 value={searchInput}
@@ -358,7 +372,7 @@ export default function Courses() {
               onClick={() => setCreateOpen(true)}
             >
               <Icon name="plus" />
-              <span>Create New Course</span>
+              <span>إنشاء كورس جديد</span>
             </button>
           </div>
         </div>
@@ -367,7 +381,7 @@ export default function Courses() {
           {error ? (
             <div className="dashboard-error" role="alert">
               <Icon name="close" />
-              <span>{error}</span>
+              <span dir="auto">{error}</span>
             </div>
           ) : (
             <>
@@ -387,17 +401,22 @@ export default function Courses() {
                     </button>
                   );
                 })}
-                <span className="actions-heading">Actions</span>
+                <span className="actions-heading">الإجراءات</span>
               </div>
 
               {loading ? (
-                <div className="requests-loading">Loading courses…</div>
+                <div className="requests-loading">جارٍ تحميل الكورسات…</div>
               ) : (
                 sorted.length > 0 && (
                   <div className="course-rows">
                     {sorted.map((course, index) => {
                       const visual = courseVisual(course.id);
-                      const days = course.defaultDurationDays === 1 ? 'day' : 'days';
+                      const days =
+                        course.defaultDurationDays <= 2
+                          ? 'يوم'
+                          : course.defaultDurationDays <= 10
+                            ? 'أيام'
+                            : 'يومًا';
                       return (
                         <article key={course.id} className="course-row">
                           <span className="course-number">{start + index + 1}</span>
@@ -406,13 +425,13 @@ export default function Courses() {
                               <Icon name={visual.icon} />
                             </span>
                             <div className="course-title-copy">
-                              <strong>{course.title}</strong>
-                              <span>Course ID · {course.id.toUpperCase()}</span>
+                              <strong dir="auto">{course.title}</strong>
+                              <span dir="auto">معرّف الكورس · {course.id.toUpperCase()}</span>
                             </div>
                           </div>
                           <div className="course-users">
                             <Icon name="users" />
-                            <strong>{course.assignmentCount.toLocaleString('en-US')}</strong>
+                            <strong>{course.assignmentCount.toLocaleString('ar-EG-u-nu-latn')}</strong>
                           </div>
                           <div className="course-duration">
                             <Icon name="calendar" />
@@ -422,7 +441,11 @@ export default function Courses() {
                           </div>
                           <div className="course-status-cell">
                             <span className={`course-status status-${course.status.toLowerCase()}`}>
-                              {course.status}
+                              {course.status === 'DRAFT'
+                                ? 'مسودة'
+                                : course.status === 'PUBLISHED'
+                                  ? 'منشور'
+                                  : 'مؤرشف'}
                             </span>
                           </div>
                           <div className="course-actions">
@@ -432,7 +455,7 @@ export default function Courses() {
                               onClick={() => setReviewCourseId(course.id)}
                             >
                               <Icon name="eye" />
-                              <span>Review</span>
+                              <span>مراجعة</span>
                             </button>
                             <button
                               className="course-action action-assign"
@@ -440,13 +463,13 @@ export default function Courses() {
                               onClick={() => openAssign(course)}
                             >
                               <Icon name="users" />
-                              <span>Assign</span>
+                              <span>تعيين</span>
                             </button>
                             <button
                               type="button"
                               className="course-more"
-                              aria-label={`More actions for ${course.title}`}
-                              onClick={() => comingSoon('More course actions')}
+                              aria-label={`إجراءات إضافية لـ ${course.title}`}
+                              onClick={() => comingSoon('المزيد من إجراءات الكورس')}
                             >
                               <Icon name="more" />
                             </button>
@@ -463,10 +486,10 @@ export default function Courses() {
                   <span className="empty-state-icon">
                     <Icon name="search" />
                   </span>
-                  <strong>No courses found</strong>
-                  <p>Try another course title or choose a different status filter.</p>
+                  <strong>لا توجد نتائج</strong>
+                  <p>جرّب عنوان كورس آخر أو اختر تصفية مختلفة للحالة.</p>
                   <button type="button" className="clear-filters-button" onClick={clearFilters}>
-                    Clear search and filters
+                    مسح البحث والتصفية
                   </button>
                 </div>
               )}
@@ -476,15 +499,23 @@ export default function Courses() {
           <footer className="course-table-footer">
             <span>
               {total === 0
-                ? 'No courses match your search'
-                : `Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total} course${total === 1 ? '' : 's'}`}
+                ? 'لا توجد كورسات مطابقة لبحثك'
+                : `عرض ${start + 1}–${Math.min(start + PAGE_SIZE, total)} من ${
+                    total === 1
+                      ? 'كورس واحد'
+                      : total === 2
+                        ? 'كورسان'
+                        : total <= 10
+                          ? `${total} كورسات`
+                          : `${total} كورسًا`
+                  }`}
             </span>
             {total > 0 && (
-              <nav className="pagination" aria-label="Course list pages">
+              <nav className="pagination" aria-label="صفحات قائمة الكورسات">
                 <button
                   type="button"
                   className="page-control"
-                  aria-label="Previous page"
+                  aria-label="الصفحة السابقة"
                   disabled={page <= 1}
                   onClick={() => setPage((current) => Math.max(1, current - 1))}
                 >
@@ -506,7 +537,7 @@ export default function Courses() {
                 <button
                   type="button"
                   className="page-control"
-                  aria-label="Next page"
+                  aria-label="الصفحة التالية"
                   disabled={page >= pageCount}
                   onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
                 >
@@ -520,10 +551,10 @@ export default function Courses() {
 
       <footer className="page-footer course-footer">
         <span>
-          Pharmacy Learning Portal <span aria-hidden="true">·</span> Course management
+          بوابة التعلُّم الصيدلي <span aria-hidden="true">·</span> إدارة الكورسات
         </span>
         <span>
-          <i /> All course changes should be saved before leaving
+          <i /> يجب حفظ كل تغييرات الكورسات قبل المغادرة
         </span>
       </footer>
 

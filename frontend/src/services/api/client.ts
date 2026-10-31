@@ -3,7 +3,9 @@ import type {
   AccountRequestStatus,
   AdminAssignment,
   AdminQuestion,
+  AnalyticsOverview,
   AssignmentStatus,
+  CompletionEvaluation,
   CourseCreateInput,
   CourseDetail,
   CourseListItem,
@@ -13,6 +15,8 @@ import type {
   DetailedProgress,
   Gender,
   LearningPathListItem,
+  LearningStats,
+  LearnerProfile,
   LoginResult,
   PaginationMeta,
   PathAssignResult,
@@ -25,6 +29,7 @@ import type {
   ReferenceItem,
   RegisterInput,
   Role,
+  SkippingPolicy,
   StudentAssignment,
   StudentAssignmentDetail,
   StudentDashboard,
@@ -39,6 +44,7 @@ import type {
   SubmissionReviewStatus,
   UserStatus,
 } from '../../types';
+import { arabicMessageForCode } from './errorMessages.ar';
 
 const API_URL = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/$/, '');
 const TOKEN_KEY = 'portal_token';
@@ -72,13 +78,22 @@ export class ApiError extends Error {
 }
 
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  // fetch sets the multipart boundary itself; declaring a Content-Type here
+  // would overwrite it and the server could not parse the body.
+  const isFormData = options.body instanceof FormData;
+
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
-      ...(options.body ? { 'Content-Type': 'application/json' } : {}),
+      ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(options.headers ?? {}),
     },
+  }).catch((error: unknown) => {
+    if (error instanceof TypeError) {
+      throw new TypeError(arabicMessageForCode('NETWORK_ERROR'), { cause: error });
+    }
+    throw error;
   });
 
   if (response.status === 204) {
@@ -89,11 +104,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     const error = (body as { error?: { code?: string; message?: string } } | null)
       ?.error;
-    throw new ApiError(
-      response.status,
-      error?.code ?? 'INTERNAL_ERROR',
-      error?.message ?? `Request failed with status ${response.status}.`,
-    );
+    const code = error?.code ?? 'INTERNAL_ERROR';
+    throw new ApiError(response.status, code, arabicMessageForCode(code));
   }
   return body as T;
 }
@@ -132,6 +144,21 @@ export interface AssignmentUpdateInput {
   durationDays?: number;
   startDate?: string;
   dueDate?: string;
+  skipping?: SkippingPolicy;
+  hidden?: boolean;
+}
+
+/** What DELETE /assignments/:id wiped for one learner and one course. */
+export interface RemovedAssignmentInfo {
+  assignmentId: string;
+  userId: string;
+  userName: string;
+  courseId: string;
+  courseTitle: string;
+  status: AssignmentStatus;
+  submissions: number;
+  questionAnswers: number;
+  performanceLogs: number;
 }
 
 export interface QuestionListQuery {
@@ -259,9 +286,20 @@ export const api = {
    * the address is required and must not belong to another account.
    */
   promoteStudent(id: string, email: string) {
-    return request<{ user: StudentListItem & { role: Role } }>(`/students/${id}`, {
+    return request<{ user: StudentListItem }>(`/students/${id}`, {
       method: 'POST',
       body: JSON.stringify({ email: email.trim().toLowerCase() }),
+    });
+  },
+
+  /**
+   * Move a learner between student and branch manager. Administrators are not
+   * reachable through this call — they are appointed by `promoteStudent`.
+   */
+  setStudentRole(id: string, role: Extract<Role, 'STUDENT' | 'MANAGER'>) {
+    return request<{ user: StudentListItem }>(`/students/${id}/role`, {
+      method: 'PATCH',
+      body: JSON.stringify({ role }),
     });
   },
 
@@ -346,10 +384,10 @@ export const api = {
   },
 
   /** Assign one course to one student, on the course's own default window. */
-  assignCourse(userId: string, courseId: string) {
+  assignCourse(userId: string, courseId: string, skipping?: SkippingPolicy) {
     return request<{ assignment: { id: string } }>('/assignments', {
       method: 'POST',
-      body: JSON.stringify({ userId, courseId }),
+      body: JSON.stringify({ userId, courseId, skipping }),
     });
   },
 
@@ -359,11 +397,18 @@ export const api = {
     );
   },
 
-  /** The API has no DELETE: cancelling (status CANCELLED) is how a user is removed. */
+  /** Hide or unhide an assignment — the reversible alternative to Remove. */
   updateAssignment(id: string, input: AssignmentUpdateInput) {
     return request<{ assignment: AdminAssignment }>(`/assignments/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(input),
+    });
+  },
+
+  /** Remove: deletes the assignment and everything the learner produced for that course. */
+  removeAssignment(id: string) {
+    return request<{ removed: RemovedAssignmentInfo }>(`/assignments/${id}`, {
+      method: 'DELETE',
     });
   },
 
@@ -458,6 +503,20 @@ export const api = {
     });
   },
 
+  /** Admin triggers a full redo: deletes submission + resets assignment. */
+  redoSubmission(id: string) {
+    return request<{ message: string; assignmentId: string }>(`/submissions/${id}/redo`, {
+      method: 'POST',
+    });
+  },
+
+  /** Admin statistics: leaderboard, attention lists and branch comparison. */
+  getAnalyticsOverview(lowThreshold?: number, branchId?: string) {
+    return request<AnalyticsOverview>(
+      `/analytics/overview${queryString({ lowThreshold, branchId })}`,
+    );
+  },
+
   /**
    * Attachment bytes are served behind the auth header, so an <img>/<audio>
    * src cannot reach them — fetch the bytes and hand back a blob instead.
@@ -466,12 +525,17 @@ export const api = {
     const response = await fetch(
       `${API_URL}/submissions/${id}/attachments/${attachmentId}/preview`,
       { headers: token ? { Authorization: `Bearer ${token}` } : {} },
-    );
+    ).catch((error: unknown) => {
+      if (error instanceof TypeError) {
+        throw new TypeError(arabicMessageForCode('NETWORK_ERROR'), { cause: error });
+      }
+      throw error;
+    });
     if (!response.ok) {
       throw new ApiError(
         response.status,
         'ATTACHMENT_PREVIEW_FAILED',
-        'That file could not be loaded.',
+        arabicMessageForCode('ATTACHMENT_PREVIEW_FAILED'),
       );
     }
     
@@ -487,6 +551,19 @@ export const api = {
 
   myDashboard() {
     return request<StudentDashboard>('/me/dashboard');
+  },
+
+  /** Get detailed learning statistics and performance metrics. */
+  getMyLearningStats() {
+    return request<LearningStats>('/me/stats');
+  },
+
+  /**
+   * Another learner's statistics page. A manager may only reach their own
+   * branch; anyone outside it answers as not found.
+   */
+  learnerProfile(id: string) {
+    return request<LearnerProfile>(`/users/${id}/profile`);
   },
 
   listMyAssignments(query: MyAssignmentListQuery = {}) {
@@ -507,6 +584,30 @@ export const api = {
       `/me/assignments/${id}/start`,
       { method: 'POST' },
     );
+  },
+
+  /** The player reached the end of the lesson video; the first report is the one kept. */
+  markMyAssignmentVideoEnded(id: string) {
+    return request<{ videoEndedAt: string | null }>(
+      `/me/assignments/${id}/video-ended`,
+      { method: 'POST' },
+    );
+  },
+
+  /** Whether the student may seek forward/backward in the lesson video. */
+  getAssignmentSkippingPolicy(id: string) {
+    return request<{ skipping: SkippingPolicy }>(
+      `/me/assignments/${id}/skipping-policy`,
+      { method: 'GET' },
+    );
+  },
+
+  /** A finish the student asks for: `evaluation` is null when already COMPLETED. */
+  completeMyAssignment(id: string) {
+    return request<{
+      assignment: StudentAssignmentDetail;
+      evaluation: CompletionEvaluation | null;
+    }>(`/me/assignments/${id}/complete`, { method: 'POST' });
   },
 
   listMyAssignmentQuestions(id: string, checkpoint?: number) {
@@ -532,14 +633,32 @@ export const api = {
   },
 
   /**
-   * Full replace: the body is the complete set of files. Existing bytes are not
+   * Additive: only the files in this request are stored. Existing bytes are not
    * readable by the student, so removals must go through
    * `deleteMySubmissionAttachment` instead of resending a shorter list.
+   *
+   * The body is multipart/form-data so the server can enforce the 5 MB submission
+   * budget while the request arrives rather than after buffering it.
    */
   submitMyAssignment(id: string, attachments: SubmissionAttachmentInput[]) {
+    const form = new FormData();
+    const voice = attachments.find((item) => item.type === 'VOICE');
+    // Text fields first: multer exposes req.body to the validation middleware
+    // only once a part's bytes have been written, so a trailing field is fine
+    // but a leading one keeps the ordering predictable.
+    if (voice?.durationSeconds !== undefined) {
+      form.append('voiceDurationSeconds', String(voice.durationSeconds));
+    }
+    for (const attachment of attachments) {
+      form.append(
+        attachment.type === 'VOICE' ? 'voice' : 'images',
+        attachment.file,
+        attachment.fileName,
+      );
+    }
     return request<{ submission: SubmissionRecord }>(
       `/me/assignments/${id}/submissions`,
-      { method: 'POST', body: JSON.stringify({ attachments }) },
+      { method: 'POST', body: form },
     );
   },
 
@@ -548,5 +667,22 @@ export const api = {
       `/me/assignments/${id}/submissions/attachments/${attachmentId}`,
       { method: 'DELETE' },
     );
+  },
+
+  getVapidPublicKey() {
+    return request<{ publicKey: string }>('/notifications/vapid-public-key');
+  },
+
+  subscribeToPush(subscription: { endpoint: string; keys: { p256dh: string; auth: string } }) {
+    return request<{ success: boolean }>('/notifications/subscribe', {
+      method: 'POST',
+      body: JSON.stringify(subscription),
+    });
+  },
+
+  unsubscribeFromPush(endpoint: string) {
+    return request<{ success: boolean }>(`/notifications/unsubscribe?endpoint=${encodeURIComponent(endpoint)}`, {
+      method: 'DELETE',
+    });
   },
 };

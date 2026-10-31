@@ -4,6 +4,10 @@ dist/
 coverage/
 *.log
 
+# Uploaded submission files — server storage, never part of the repository
+uploads/
+backend/uploads/
+
 # Local scratch/debug scripts — never part of the app
 backend/tmp-*.ts
 frontend/tmp-*.ts

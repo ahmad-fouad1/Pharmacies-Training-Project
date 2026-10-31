@@ -1,0 +1,287 @@
+import { randomUUID } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+
+import { env } from "../config/env";
+import { AppError } from "../middleware/error";
+
+/**
+ * Submission attachment storage.
+ *
+ * The database never holds bytes: it stores the path of a file *relative to
+ * UPLOAD_DIR*, in the form `submissions/<submissionId>/<attachmentId>.<ext>`.
+ * Keeping the prefix and the filename derived from server-generated ids means a
+ * stored path can never be influenced by the client, and moving UPLOAD_DIR is a
+ * complete relocation of every uploaded file.
+ */
+const SUBMISSIONS_ROOT = "submissions";
+const STAGING_ROOT = "staging";
+
+/** Multer writes here first; a file only reaches `submissions/…` once every check passes. */
+const STAGING_SUFFIX = ".upload";
+
+export type AttachmentFamily = "image" | "audio";
+
+export function uploadRoot(): string {
+  return path.resolve(env.UPLOAD_DIR);
+}
+
+export function stagingRoot(): string {
+  return path.join(uploadRoot(), STAGING_ROOT);
+}
+
+/** Multer's destination must already exist when a request arrives. */
+export function ensureUploadDirs(): void {
+  mkdirSync(stagingRoot(), { recursive: true });
+}
+
+export function newStagingPath(): string {
+  return path.join(stagingRoot(), `${randomUUID()}${STAGING_SUFFIX}`);
+}
+
+export function relativeSubmissionDir(submissionId: string): string {
+  return `${SUBMISSIONS_ROOT}/${submissionId}`;
+}
+
+/**
+ * Resolve a stored relative path against UPLOAD_DIR and refuse anything that
+ * escapes it, so a tampered database row cannot make the API read arbitrary
+ * files. `..` segments, absolute paths and symlinked escapes all land outside
+ * the resolved prefix.
+ */
+export function toAbsolutePath(relative: string): string {
+  const root = uploadRoot();
+  if (!isSafeRelativePath(relative)) {
+    throw notFound();
+  }
+  const resolved = path.resolve(root, relative);
+  if (resolved !== root && !resolved.startsWith(root + path.sep)) {
+    throw notFound();
+  }
+  return resolved;
+}
+
+export function isSafeRelativePath(relative: string): boolean {
+  if (
+    !relative ||
+    path.isAbsolute(relative) ||
+    relative.includes("\\") ||
+    /^[/.]/.test(relative)
+  ) {
+    return false;
+  }
+  const segments = relative.split("/");
+  return (
+    segments.length === 3 &&
+    segments[0] === SUBMISSIONS_ROOT &&
+    // Generated names are `<uuid>.<ext>`, so no segment may be hidden or relative.
+    segments.every((segment) => segment !== "" && !segment.startsWith("."))
+  );
+}
+
+export type InspectedUpload = {
+  /** Extension chosen from the file's own bytes, never from the client name. */
+  extension: string;
+  family: AttachmentFamily;
+  sizeBytes: number;
+};
+
+const SIGNATURE_LENGTH = 12;
+
+function ascii(buffer: Buffer, from: number, to: number): string {
+  return buffer.subarray(from, to).toString("ascii");
+}
+
+const IMAGE_HEIF_BRANDS = new Set([
+  "heic",
+  "heix",
+  "hevc",
+  "hevx",
+  "heim",
+  "hens",
+  "mif1",
+  "msf1",
+]);
+
+const AUDIO_MP4_BRANDS = new Set(["M4A ", "mp42", "isom", "iso2", "mp41", "iso5"]);
+
+/**
+ * Identify a file from its leading bytes. The declared MIME type is deliberately
+ * not consulted — browsers and OS pickers disagree about it, and a mismatch is
+ * exactly what this check exists to catch.
+ */
+export function detectSignature(head: Buffer): {
+  family: AttachmentFamily;
+  extension: string;
+} | null {
+  if (head.length < 4) return null;
+
+  // JPEG
+  if (head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff) {
+    return { family: "image", extension: "jpg" };
+  }
+
+  // PNG
+  if (
+    head[0] === 0x89 &&
+    ascii(head, 1, 4) === "PNG" &&
+    head.length >= 8 &&
+    ascii(head, 4, 8) === "\r\n\u001a\n"
+  ) {
+    return { family: "image", extension: "png" };
+  }
+
+  if (head.length >= SIGNATURE_LENGTH) {
+    const riff = ascii(head, 0, 4) === "RIFF";
+    if (riff && ascii(head, 8, 12) === "WEBP") {
+      return { family: "image", extension: "webp" };
+    }
+    if (ascii(head, 4, 8) === "ftyp") {
+      const brand = ascii(head, 8, 12);
+      if (IMAGE_HEIF_BRANDS.has(brand)) {
+        return { family: "image", extension: "heic" };
+      }
+      if (brand === "av01") {
+        return { family: "image", extension: "avif" };
+      }
+      if (AUDIO_MP4_BRANDS.has(brand)) {
+        return { family: "audio", extension: "m4a" };
+      }
+    }
+  }
+
+  // Matroska / WebM (MediaRecorder's default container in Chrome and Edge)
+  if (head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3) {
+    return { family: "audio", extension: "webm" };
+  }
+
+  // Ogg (MediaRecorder in Firefox)
+  if (ascii(head, 0, 4) === "OggS") {
+    return { family: "audio", extension: "ogg" };
+  }
+
+  return null;
+}
+
+/**
+ * Read the leading bytes and the real size of a staged upload, and confirm it is
+ * the kind of file the student claimed to attach.
+ */
+export async function inspectStagedUpload(
+  stagingPath: string,
+  expectedFamily: AttachmentFamily,
+): Promise<InspectedUpload> {
+  let sizeBytes: number;
+  let head: Buffer;
+
+  try {
+    const stats = await fs.stat(stagingPath);
+    sizeBytes = stats.size;
+
+    const handle = await fs.open(stagingPath, "r");
+    try {
+      const buffer = Buffer.alloc(SIGNATURE_LENGTH);
+      const { bytesRead } = await handle.read(buffer, 0, SIGNATURE_LENGTH, 0);
+      head = buffer.subarray(0, bytesRead);
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    throw new AppError(
+      400,
+      "INVALID_ATTACHMENT_CONTENT",
+      "An uploaded file could not be read from storage.",
+    );
+  }
+
+  const detected = detectSignature(head);
+  if (!detected) {
+    throw new AppError(
+      400,
+      "INVALID_ATTACHMENT_CONTENT",
+      "Only JPEG, PNG, WebP, HEIC or AVIF images and WebM, Ogg or M4A audio recordings can be attached.",
+    );
+  }
+
+  if (detected.family !== expectedFamily) {
+    throw new AppError(
+      400,
+      "INVALID_ATTACHMENT_CONTENT",
+      detected.family === "image"
+        ? "The voice recording field must contain an audio file."
+        : "Image attachments must be JPEG, PNG, WebP, HEIC or AVIF files.",
+    );
+  }
+
+  return { extension: detected.extension, family: detected.family, sizeBytes };
+}
+
+/**
+ * Move a staged file into its submission directory and return the path to store.
+ * The database write happens after this, so a failed write is answered by
+ * removing the file again (see `removeStoredFiles`).
+ */
+export async function commitStagedUpload(
+  stagingPath: string,
+  submissionId: string,
+  attachmentId: string,
+  extension: string,
+): Promise<string> {
+  const relative = `${relativeSubmissionDir(submissionId)}/${attachmentId}.${extension}`;
+  const absolute = toAbsolutePath(relative);
+
+  await fs.mkdir(path.dirname(absolute), { recursive: true });
+
+  try {
+    await fs.rename(stagingPath, absolute);
+  } catch {
+    // Cross-device staging (a separate volume or tmpfs) falls back to copy+delete.
+    try {
+      await fs.copyFile(stagingPath, absolute);
+      await fs.unlink(stagingPath);
+    } catch (error) {
+      await removeStoredFiles([relative]);
+      throw error;
+    }
+  }
+
+  return relative;
+}
+
+/** Best-effort deletion; a missing file is success, anything else is logged. */
+export async function removeStoredFiles(relatives: string[]): Promise<void> {
+  for (const relative of relatives) {
+    await removeOne(relative, toAbsolutePath);
+  }
+}
+
+/** Best-effort deletion of multer's staging files, which are absolute paths. */
+export async function removeStagedFiles(absolutePaths: string[]): Promise<void> {
+  for (const absolutePath of absolutePaths) {
+    await removeOne(absolutePath, (value) => value);
+  }
+}
+
+async function removeOne(
+  target: string,
+  resolve: (value: string) => string,
+): Promise<void> {
+  try {
+    await fs.unlink(resolve(target));
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // The file is already gone, which is what the caller wanted.
+    if (code !== "ENOENT" && code !== "ERR_FS_FILE_NOT_FOUND") {
+      console.warn(`[storage] could not delete ${target}:`, error);
+    }
+  }
+}
+
+function notFound() {
+  return new AppError(
+    404,
+    "ATTACHMENT_NOT_FOUND",
+    "The requested attachment was not found in this submission.",
+  );
+}

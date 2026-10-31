@@ -1,15 +1,55 @@
 import { Prisma } from "@prisma/client";
 
-import { env } from "../../config/env";
+import { addDays, parseDateOnly, todayUtc } from "../../lib/dates";
 import { newId } from "../../lib/ids";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
+import {
+  commitStagedUpload,
+  inspectStagedUpload,
+  relativeSubmissionDir,
+  removeStoredFiles,
+  toAbsolutePath,
+} from "../../lib/storage";
 import { AppError } from "../../middleware/error";
+import { reverseCourseCompletion } from "../learning-stats/learning-stats.service";
+import { sendPushNotification } from "../notifications/notifications.service";
 import type {
-  SubmissionCreateInput,
   SubmissionFilterQuery,
   SubmissionReviewInput,
 } from "./submission.schemas";
+import {
+  MAX_SUBMISSION_BYTES,
+  MAX_IMAGES_PER_SUBMISSION,
+  MAX_VOICE_PER_SUBMISSION,
+  formatSizeLimit,
+} from "./submission.schemas";
+
+/** One file as multer left it in the staging area, before any of it is stored. */
+export type UploadedAttachment = {
+  type: "IMAGE" | "VOICE";
+  fileName: string | null;
+  mimeType: string;
+  durationSeconds: number | null;
+  /** Absolute path of the staged file multer wrote; never a client-supplied name. */
+  stagingPath: string;
+  sizeBytes: number;
+};
+
+/** An attachment plus the resolved file, ready to stream. Bytes never enter a DTO. */
+export type AttachmentStream = {
+  id: string;
+  type: string;
+  fileName: string | null;
+  mimeType: string;
+  fileSizeBytes: number;
+  durationSeconds: number | null;
+  absolutePath: string;
+};
+
+function tooLarge(message: string) {
+  return new AppError(413, "ATTACHMENT_TOO_LARGE", message);
+}
 
 function submissionNotFound() {
   return new AppError(
@@ -131,39 +171,61 @@ async function loadSubmissionDetail(id: string) {
   return submission;
 }
 
-type PreparedAttachment = {
-  id: string;
+type StoredUpload = {
+  attachmentId: string;
+  relativePath: string;
   type: "IMAGE" | "VOICE";
   fileName: string | null;
   mimeType: string;
+  /** Size read back from disk, not the number the client claimed. */
   fileSizeBytes: number;
   durationSeconds: number | null;
-  data: Uint8Array<ArrayBuffer>;
 };
 
-function prepareAttachments(input: SubmissionCreateInput): PreparedAttachment[] {
-  return input.attachments.map((item, index) => {
-    // Copy into a plain Uint8Array so Prisma's Bytes typing is satisfied.
-    const data = Uint8Array.from(Buffer.from(item.dataBase64, "base64"));
+function assertUploadCounts(attachments: UploadedAttachment[]) {
+  const images = attachments.filter((item) => item.type === "IMAGE").length;
+  const voices = attachments.filter((item) => item.type === "VOICE").length;
 
-    if (data.length > env.MAX_ATTACHMENT_BYTES) {
-      throw new AppError(
-        400,
-        "ATTACHMENT_TOO_LARGE",
-        `attachments.${index} (${item.type}) decodes to ${data.length} bytes, which exceeds the ${env.MAX_ATTACHMENT_BYTES} byte limit.`,
-      );
-    }
+  if (images > MAX_IMAGES_PER_SUBMISSION) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      `At most ${MAX_IMAGES_PER_SUBMISSION} image attachments are allowed per submission.`,
+    );
+  }
+  if (voices > MAX_VOICE_PER_SUBMISSION) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      `At most ${MAX_VOICE_PER_SUBMISSION} voice attachment is allowed per submission.`,
+    );
+  }
+}
 
-    return {
-      id: newId(),
-      type: item.type,
-      fileName: item.fileName ?? null,
-      mimeType: item.mimeType,
-      fileSizeBytes: data.length,
-      durationSeconds: item.type === "VOICE" ? item.durationSeconds ?? null : null,
-      data,
-    };
-  });
+/**
+ * Total the request against what the submission already holds. Because uploads
+ * are additive, the budget belongs to the submission rather than to one request,
+ * otherwise repeated uploads would grow it without bound.
+ */
+async function assertWithinSubmissionBudget(
+  existingSubmissionId: string | null,
+  incomingBytes: number,
+) {
+  const storedBytes = existingSubmissionId
+    ? (
+        await prisma.courseSubmissionAttachment.aggregate({
+          where: { submissionId: existingSubmissionId },
+          _sum: { fileSizeBytes: true },
+        })
+      )._sum.fileSizeBytes ?? 0
+    : 0;
+
+  if (storedBytes + incomingBytes > MAX_SUBMISSION_BYTES) {
+    throw tooLarge(
+      `Attachments must total at most ${formatSizeLimit(MAX_SUBMISSION_BYTES)} per submission ` +
+        `(this submission already stores ${storedBytes} bytes and the upload adds ${incomingBytes}).`,
+    );
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -173,10 +235,18 @@ function prepareAttachments(input: SubmissionCreateInput): PreparedAttachment[] 
 export async function submitMyAssignment(
   userId: string,
   assignmentId: string,
-  input: SubmissionCreateInput,
+  attachments: UploadedAttachment[],
 ) {
   const assignment = await loadOwnAssignment(userId, assignmentId);
   assertAssignmentInProgress(assignment, "Submitting work");
+
+  if (attachments.length === 0) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "A submission needs at least one attachment.",
+    );
+  }
 
   const existing = await prisma.courseSubmission.findUnique({
     where: { userId_courseId: { userId, courseId: assignment.course_id } },
@@ -191,38 +261,86 @@ export async function submitMyAssignment(
     );
   }
 
-  const prepared = prepareAttachments(input);
+  assertUploadCounts(attachments);
+  await assertWithinSubmissionBudget(
+    existing?.id ?? null,
+    attachments.reduce((total, item) => total + item.sizeBytes, 0),
+  );
 
-  const submissionId = await prisma.$transaction(async (tx) => {
-    if (existing) {
-      // Replace: the payload is the full desired set of files.
-      await tx.courseSubmissionAttachment.deleteMany({
-        where: { submissionId: existing.id },
-      });
-      await tx.courseSubmission.update({
-        where: { id: existing.id },
-        data: { status: "NOT_REVIEWED", submittedAt: new Date() },
-      });
+  // Identify every file from its own bytes before the first write happens.
+  const inspected = await Promise.all(
+    attachments.map(async (attachment) => ({
+      attachment,
+      attachmentId: newId(),
+      inspected: await inspectStagedUpload(
+        attachment.stagingPath,
+        attachment.type === "VOICE" ? "audio" : "image",
+      ),
+    })),
+  );
+
+  const submissionId = existing?.id ?? newId();
+
+  // Files move first: a row is only ever created for a path that exists. If the
+  // database write then fails, the files just stored are removed again below.
+  const stored: StoredUpload[] = [];
+  for (const item of inspected) {
+    const relativePath = await commitStagedUpload(
+      item.attachment.stagingPath,
+      submissionId,
+      item.attachmentId,
+      item.inspected.extension,
+    );
+    stored.push({
+      attachmentId: item.attachmentId,
+      relativePath,
+      type: item.attachment.type,
+      fileName: item.attachment.fileName,
+      mimeType: item.attachment.mimeType,
+      fileSizeBytes: item.inspected.sizeBytes,
+      durationSeconds:
+        item.attachment.type === "VOICE" ? item.attachment.durationSeconds : null,
+    });
+  }
+
+  const paths = stored.map((item) => item.relativePath);
+
+  try {
+    await prisma.$transaction(async (tx) => {
+      if (existing) {
+        // Additive: keep existing attachments and append new ones.
+        await tx.courseSubmission.update({
+          where: { id: existing.id },
+          data: { status: "NOT_REVIEWED", submittedAt: new Date() },
+        });
+      } else {
+        await tx.courseSubmission.create({
+          data: {
+            id: submissionId,
+            userId,
+            courseId: assignment.course_id,
+            status: "NOT_REVIEWED",
+          },
+        });
+      }
+
       await tx.courseSubmissionAttachment.createMany({
-        data: prepared.map((file) => ({ ...file, submissionId: existing.id })),
+        data: stored.map((file) => ({
+          id: file.attachmentId,
+          submissionId,
+          type: file.type,
+          fileName: file.fileName,
+          mimeType: file.mimeType,
+          fileSizeBytes: file.fileSizeBytes,
+          filePath: file.relativePath,
+          durationSeconds: file.durationSeconds,
+        })),
       });
-      return existing.id;
-    }
-
-    const createdId = newId();
-    await tx.courseSubmission.create({
-      data: {
-        id: createdId,
-        userId,
-        courseId: assignment.course_id,
-        status: "NOT_REVIEWED",
-      },
     });
-    await tx.courseSubmissionAttachment.createMany({
-      data: prepared.map((file) => ({ ...file, submissionId: createdId })),
-    });
-    return createdId;
-  });
+  } catch (error) {
+    await removeStoredFiles(paths);
+    throw error;
+  }
 
   return {
     created: existing === null,
@@ -254,7 +372,7 @@ export async function deleteMySubmissionAttachment(
 
   const attachment = await prisma.courseSubmissionAttachment.findFirst({
     where: { id: attachmentId, submissionId: submission.id },
-    select: { id: true },
+    select: { id: true, filePath: true },
   });
   if (!attachment) throw attachmentNotFound();
 
@@ -282,6 +400,10 @@ export async function deleteMySubmissionAttachment(
       select: submissionDetailSelect,
     });
   });
+
+  // Only after the row is gone: deleting first would leave a reviewable
+  // submission pointing at a missing file.
+  await removeStoredFiles([attachment.filePath]);
 
   return { submission: remaining ? toSubmissionDto(remaining) : null };
 }
@@ -344,10 +466,47 @@ export async function getSubmissionById(id: string) {
   };
 }
 
+const attachmentStreamSelect = {
+  id: true,
+  submissionId: true,
+  type: true,
+  fileName: true,
+  mimeType: true,
+  fileSizeBytes: true,
+  durationSeconds: true,
+  filePath: true,
+} as const;
+
+type AttachmentStreamRecord = Prisma.CourseSubmissionAttachmentGetPayload<{
+  select: typeof attachmentStreamSelect;
+}>;
+
+/**
+ * Turn a stored row into something the route can stream. Two guards matter: the
+ * path must resolve inside UPLOAD_DIR (see `toAbsolutePath`), and it must live in
+ * the directory of the submission that owns the row, so a rewritten path cannot
+ * make one submission serve another's files.
+ */
+function toAttachmentStream(record: AttachmentStreamRecord): AttachmentStream {
+  if (!record.filePath.startsWith(`${relativeSubmissionDir(record.submissionId)}/`)) {
+    throw attachmentNotFound();
+  }
+
+  return {
+    id: record.id,
+    type: record.type,
+    fileName: record.fileName,
+    mimeType: record.mimeType,
+    fileSizeBytes: record.fileSizeBytes,
+    durationSeconds: record.durationSeconds,
+    absolutePath: toAbsolutePath(record.filePath),
+  };
+}
+
 export async function getSubmissionAttachmentForPreview(
   submissionId: string,
   attachmentId: string,
-) {
+): Promise<AttachmentStream> {
   const submission = await prisma.courseSubmission.findUnique({
     where: { id: submissionId },
     select: { id: true },
@@ -356,19 +515,25 @@ export async function getSubmissionAttachmentForPreview(
 
   const attachment = await prisma.courseSubmissionAttachment.findFirst({
     where: { id: attachmentId, submissionId },
-    select: {
-      id: true,
-      type: true,
-      fileName: true,
-      mimeType: true,
-      fileSizeBytes: true,
-      durationSeconds: true,
-      data: true,
-    },
+    select: attachmentStreamSelect,
   });
   if (!attachment) throw attachmentNotFound();
 
-  return attachment;
+  return toAttachmentStream(attachment);
+}
+
+/** The student version of the preview: the same file, reached through their own account. */
+export async function getMySubmissionAttachmentForPreview(
+  userId: string,
+  attachmentId: string,
+): Promise<AttachmentStream> {
+  const attachment = await prisma.courseSubmissionAttachment.findFirst({
+    where: { id: attachmentId, submission: { userId } },
+    select: attachmentStreamSelect,
+  });
+  if (!attachment) throw attachmentNotFound();
+
+  return toAttachmentStream(attachment);
 }
 
 export async function reviewSubmission(id: string, input: SubmissionReviewInput) {
@@ -409,4 +574,121 @@ export async function reviewSubmission(id: string, input: SubmissionReviewInput)
   });
 
   return { created, submission: await getSubmissionById(id) };
+}
+
+/** Admin triggers a full redo: deletes submission + resets assignment to IN_PROGRESS with fresh schedule. */
+export async function redoSubmission(submissionId: string) {
+  const submission = await prisma.courseSubmission.findUnique({
+    where: { id: submissionId },
+    select: {
+      id: true,
+      userId: true,
+      courseId: true,
+      review: { select: { id: true } },
+    },
+  });
+
+  if (!submission) throw submissionNotFound();
+
+  // Find the assignment for this user and course
+  const assignment = await prisma.userCourseAssignment.findFirst({
+    where: {
+      user_id: submission.userId,
+      course_id: submission.courseId,
+    },
+    select: {
+      id: true,
+      status: true,
+      course: { select: { default_duration_days: true, title: true } },
+    },
+  });
+
+  if (!assignment) {
+    throw new AppError(
+      404,
+      "ASSIGNMENT_NOT_FOUND",
+      "No assignment found for this submission.",
+    );
+  }
+
+  // Calculate new schedule using course defaults
+  const durationDays = assignment.course.default_duration_days;
+  const startDate = todayUtc();
+  const dueDate = addDays(startDate, durationDays - 1);
+
+  // Delete submission and all related data in a transaction
+  const attachmentPaths = await prisma.$transaction(async (tx) => {
+    const files = await tx.courseSubmissionAttachment.findMany({
+      where: { submissionId: submission.id },
+      select: { filePath: true },
+    });
+
+    // Delete review first if it exists
+    if (submission.review) {
+      await tx.submissionReview.delete({
+        where: { submissionId: submission.id },
+      });
+    }
+
+    // Delete all attachments
+    await tx.courseSubmissionAttachment.deleteMany({
+      where: { submissionId: submission.id },
+    });
+
+    // Delete question submissions (answers)
+    await tx.questionSubmission.deleteMany({
+      where: {
+        userId: submission.userId,
+        questionId: {
+          in: (
+            await tx.courseQuestion.findMany({
+              where: { courseId: submission.courseId, isActive: true },
+              select: { id: true },
+            })
+          ).map((q) => q.id),
+        },
+      },
+    });
+
+    // Delete the course submission itself
+    await tx.courseSubmission.delete({
+      where: { id: submission.id },
+    });
+
+    // Reset the assignment completely
+    await tx.userCourseAssignment.update({
+      where: { id: assignment.id },
+      data: {
+        status: "IN_PROGRESS",
+        started_at: null,
+        completed_at: null,
+        performance_rate: null,
+        video_ended_at: null,
+        hidden: false,
+        skipping: "NOT_ALLOWED",
+        start_date: parseDateOnly(startDate),
+        due_date: parseDateOnly(dueDate),
+        duration_days: durationDays,
+      },
+    });
+
+    return files.map((file) => file.filePath);
+  });
+
+  // The rows are committed, so the files they referenced can go now.
+  await removeStoredFiles(attachmentPaths);
+
+  // Reverse the learning stats for this completion
+  await reverseCourseCompletion(assignment.id);
+
+  await sendPushNotification(
+    submission.userId,
+    "مطلوب منك إعادة الكورس",
+    `لم يصل أداؤك للمستوى المطلوب في كورس ${assignment.course.title}، لذلك يجب عليك إعادة مشاهدته مرة أخرى، من فضلك.`,
+  );
+
+  return {
+    message: "Submission deleted and assignment reset for redo.",
+    assignmentId: assignment.id,
+  };
 }

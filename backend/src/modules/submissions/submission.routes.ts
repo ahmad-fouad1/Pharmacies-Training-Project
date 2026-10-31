@@ -1,31 +1,44 @@
+import { createReadStream } from "node:fs";
+import fs from "node:fs/promises";
+
 import { Router, type Request, type Response } from "express";
 
 import { authenticate } from "../../middleware/auth";
 import { sequence } from "../../middleware/compose";
 import { requireRole } from "../../middleware/requireRole";
 import { readValidated, validate } from "../../middleware/validate";
+import { AppError } from "../../middleware/error";
 import {
-  submissionAssignmentParamSchema,
+  submissionAttachmentIdParamSchema,
   submissionAttachmentParamSchema,
-  submissionCreateSchema,
+  submissionAssignmentParamSchema,
   submissionFilterSchema,
   submissionIdParamSchema,
   submissionReviewSchema,
-  type SubmissionAssignmentParam,
+  type SubmissionAttachmentIdParam,
   type SubmissionAttachmentParam,
-  type SubmissionCreateInput,
+  type SubmissionAssignmentParam,
   type SubmissionFilterQuery,
   type SubmissionIdParam,
   type SubmissionReviewInput,
 } from "./submission.schemas";
 import {
   deleteMySubmissionAttachment,
+  getMySubmissionAttachmentForPreview,
   getSubmissionAttachmentForPreview,
   getSubmissionById,
   listSubmissions,
+  redoSubmission,
   reviewSubmission,
   submitMyAssignment,
+  type AttachmentStream,
 } from "./submission.service";
+import {
+  acceptSubmissionUpload,
+  dropStagedUploads,
+  readSubmissionUpload,
+  validateUploadFields,
+} from "./submission.upload";
 
 export const submissionRouter = Router();
 
@@ -57,7 +70,7 @@ submissionRouter.get(
 );
 
 // GET /api/v1/submissions/:id/attachments/:attachmentId/preview
-// Serves bytes inline so the browser can render images / play audio without
+// Streams the stored file so the browser can render images / play audio without
 // downloading. Supports HTTP Range for <audio> seeking (Safari requires 206).
 submissionRouter.get(
   "/:id/attachments/:attachmentId/preview",
@@ -69,34 +82,7 @@ submissionRouter.get(
       "params",
     );
     const attachment = await getSubmissionAttachmentForPreview(id, attachmentId);
-
-    res.setHeader("Content-Type", attachment.mimeType);
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${sanitizeFileName(attachment.fileName)}"`,
-    );
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-    res.setHeader("Cache-Control", "private, no-store");
-    res.setHeader("Accept-Ranges", "bytes");
-
-    const total = attachment.data.length;
-    const range = parseRangeHeader(req.headers.range, total);
-
-    if (range === "invalid") {
-      res.setHeader("Content-Range", `bytes */${total}`);
-      return res.status(416).end();
-    }
-
-    if (range) {
-      const slice = attachment.data.subarray(range.start, range.end + 1);
-      res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${total}`);
-      res.setHeader("Content-Length", String(slice.length));
-      return res.status(206).end(slice);
-    }
-
-    res.setHeader("Content-Length", String(total));
-    return res.status(200).end(attachment.data);
+    return sendAttachmentStream(req, res, attachment);
   },
 );
 
@@ -115,22 +101,41 @@ submissionRouter.post(
   },
 );
 
+// POST /api/v1/submissions/:id/redo — admin triggers full redo (deletes submission + resets assignment).
+submissionRouter.post(
+  "/:id/redo",
+  adminOnly,
+  validate({ params: submissionIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<SubmissionIdParam>(req, "params");
+    const result = await redoSubmission(id);
+    return res.status(200).json(result);
+  },
+);
+
 export const meSubmissionRouter = Router();
 
 meSubmissionRouter.use(authenticate);
 
-// POST /api/v1/me/assignments/:id/submissions — full replace (or first submit).
+// POST /api/v1/me/assignments/:id/submissions — additive upload (appends new files).
+// multipart/form-data: `images` (up to 10 files) and `voice` (one file), with the
+// optional `voiceDurationSeconds` text field sent before the files.
 meSubmissionRouter.post(
   "/assignments/:id/submissions",
-  validate({ params: submissionAssignmentParamSchema, body: submissionCreateSchema }),
+  validate({ params: submissionAssignmentParamSchema }),
+  acceptSubmissionUpload,
+  validateUploadFields,
   async (req: Request, res: Response) => {
     const { id } = readValidated<SubmissionAssignmentParam>(req, "params");
-    const result = await submitMyAssignment(
-      req.user!.id,
-      id,
-      readValidated<SubmissionCreateInput>(req, "body"),
-    );
-    return res.status(result.created ? 201 : 200).json({ submission: result.submission });
+    try {
+      const result = await submitMyAssignment(req.user!.id, id, readSubmissionUpload(req));
+      return res.status(result.created ? 201 : 200).json({ submission: result.submission });
+    } catch (error) {
+      // The service unlinks files it already stored; whatever is still in staging
+      // belongs to this failed request and would otherwise be orphaned.
+      await dropStagedUploads(req);
+      throw error;
+    }
   },
 );
 
@@ -151,6 +156,89 @@ meSubmissionRouter.delete(
     return res.status(200).json(result);
   },
 );
+
+// GET /api/v1/me/submissions/attachments/:attachmentId/preview — the student's
+// own files, served with the same headers as the admin preview. Without this
+// route only an administrator could ever look at a submitted image or recording.
+meSubmissionRouter.get(
+  "/submissions/attachments/:attachmentId/preview",
+  validate({ params: submissionAttachmentIdParamSchema }),
+  async (req: Request, res: Response) => {
+    // There is no assignment id in this path: ownership is decided by the
+    // authenticated user, and the attachment is checked against it.
+    const { attachmentId } = readValidated<SubmissionAttachmentIdParam>(
+      req,
+      "params",
+    );
+    const attachment = await getMySubmissionAttachmentForPreview(
+      req.user!.id,
+      attachmentId,
+    );
+    return sendAttachmentStream(req, res, attachment);
+  },
+);
+
+/**
+ * Stream a stored attachment with the headers the review UI relies on. Every
+ * response is uncacheable and sandboxed because the bytes come from a student
+ * upload whose contents the server cannot vouch for.
+ */
+async function sendAttachmentStream(
+  req: Request,
+  res: Response,
+  attachment: AttachmentStream,
+) {
+  let total: number;
+  try {
+    total = (await fs.stat(attachment.absolutePath)).size;
+  } catch {
+    throw new AppError(
+      404,
+      "ATTACHMENT_FILE_MISSING",
+      "The stored file for this attachment is missing from the upload directory.",
+    );
+  }
+
+  res.setHeader("Content-Type", attachment.mimeType);
+  res.setHeader(
+    "Content-Disposition",
+    `inline; filename="${sanitizeFileName(attachment.fileName)}"`,
+  );
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Accept-Ranges", "bytes");
+
+  const range = parseRangeHeader(req.headers.range, total);
+
+  if (range === "invalid") {
+    res.setHeader("Content-Range", `bytes */${total}`);
+    return res.status(416).end();
+  }
+
+  const stream = createReadStream(
+    attachment.absolutePath,
+    range ? { start: range.start, end: range.end } : undefined,
+  );
+
+  if (range) {
+    res.setHeader("Content-Range", `bytes ${range.start}-${range.end}/${total}`);
+    res.setHeader("Content-Length", String(range.end - range.start + 1));
+    res.status(206);
+  } else {
+    res.setHeader("Content-Length", String(total));
+    res.status(200);
+  }
+
+  return new Promise<Response>((resolve) => {
+    stream.once("error", () => {
+      stream.destroy();
+      resolve(res.status(500).end());
+    });
+    stream.pipe(res);
+    stream.once("close", () => resolve(res));
+  });
+}
 
 function sanitizeFileName(fileName: string | null): string {
   const base = (fileName ?? "attachment").trim() || "attachment";

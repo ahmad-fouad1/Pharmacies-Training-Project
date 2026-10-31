@@ -27,7 +27,7 @@ export default function SignInPage() {
       const signedIn = await login(identifier.trim(), password);
       navigate(signedIn.role === 'ADMIN' ? '/dashboard' : '/me', { replace: true });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to sign in. Please try again.');
+      setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
     } finally {
       setBusy(false);
     }
@@ -37,15 +37,15 @@ export default function SignInPage() {
     <main className="auth-page">
       <section className="auth-panel">
         <div className="auth-card auth-center">
-          <img className="auth-logo auth-logo-signin" src={logo} alt="صيدليات الأسرة pharmacy logo" />
+          <img className="auth-logo auth-logo-signin" src={logo} alt="شعار صيدليات الأسرة" />
 
           <div className="auth-eyebrow">
-            <span className="eyebrow-line" /> WELCOME BACK
+            <span className="eyebrow-line" /> أهلًا بعودتك
           </div>
           <h1>
-            Ready to learn something new<span className="title-period">?</span>
+            مستعد لتعلُّم شيء جديد<span className="title-period">؟</span>
           </h1>
-          <p className="auth-intro">Sign in to continue your learning journey.</p>
+          <p className="auth-intro">سجّل الدخول لمواصلة رحلتك التعليمية.</p>
 
           {error && (
             <div className="auth-error" role="alert">
@@ -56,15 +56,16 @@ export default function SignInPage() {
 
           <form className="auth-form" onSubmit={submit}>
             <div className="form-field">
-              <label htmlFor="identifier">Email or phone number</label>
+              <label htmlFor="identifier">البريد الإلكتروني أو رقم الهاتف</label>
               <div className="input-wrap">
                 <Icon name="user" />
                 <input
                   id="identifier"
                   name="identifier"
                   type="text"
+                  dir="auto"
                   autoComplete="username"
-                  placeholder="you@pharmacy.com or 01012345678"
+                  placeholder="you@pharmacy.com أو 01012345678"
                   value={identifier}
                   onChange={(event) => setIdentifier(event.target.value)}
                   required
@@ -74,9 +75,9 @@ export default function SignInPage() {
 
             <div className="form-field">
               <div className="auth-label-row">
-                <label htmlFor="password">Password</label>
+                <label htmlFor="password">كلمة المرور</label>
                 <Link className="auth-link" to="/forgot-password">
-                  Forgot password?
+                  نسيت كلمة المرور؟
                 </Link>
               </div>
               <div className="input-wrap has-eye">
@@ -86,7 +87,7 @@ export default function SignInPage() {
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
-                  placeholder="Enter your password"
+                  placeholder="أدخل كلمة المرور"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}
                   required
@@ -94,7 +95,7 @@ export default function SignInPage() {
                 <button
                   className="auth-eye"
                   type="button"
-                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
                   onClick={() => setShowPassword((value) => !value)}
                 >
                   <Icon name="eye" />
@@ -103,19 +104,19 @@ export default function SignInPage() {
             </div>
 
             <button className="auth-submit" type="submit" disabled={busy || loading}>
-              {busy ? 'Signing in…' : 'Sign in'} <Icon name="arrow" />
+              {busy ? 'جارٍ تسجيل الدخول…' : 'تسجيل الدخول'} <Icon name="arrow" />
             </button>
           </form>
 
           <p className="auth-alt">
-            Are you a new employee?{' '}
+            هل أنت موظف جديد؟{' '}
             <Link className="auth-link" to="/create-account">
-              Create an account
+              إنشاء حساب
             </Link>
           </p>
 
           <p className="auth-footnote">
-            By continuing, you confirm that the information you provide is accurate.
+            بالمتابعة، أنت تؤكد أن المعلومات التي تُدخلها صحيحة.
           </p>
         </div>
       </section>

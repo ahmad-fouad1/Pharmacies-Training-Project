@@ -214,8 +214,8 @@ assert.ok(
   'path courses are not read before the replace is sent',
 );
 assert.ok(
-  modal.includes("err.code === 'ASSIGNMENT_ALREADY_OPEN'"),
-  'already-open assignments are not counted separately',
+  modal.includes("err.code === 'ASSIGNMENT_ALREADY_EXISTS'"),
+  'existing assignments are not counted separately',
 );
 assert.ok(modal.includes('DUPLICATE_RESOURCE'), 'duplicate titles are not surfaced inline');
 
@@ -267,7 +267,7 @@ for (const call of ['listStudents(', 'assignCourse(', 'assignPathUsers(']) {
   );
 }
 assert.ok(
-  assignmentModal.includes("'ASSIGNMENT_ALREADY_OPEN'"),
+  assignmentModal.includes("'ASSIGNMENT_ALREADY_EXISTS'"),
   'a user who already has the course is not counted separately',
 );
 assert.ok(
@@ -296,8 +296,12 @@ for (const [page, modal, openCall] of [
   assert.ok(page.includes(openCall), `a list page never opens the selector via ${openCall}`);
 }
 assert.ok(
-  pathsPage.includes('<span>Assign</span>'),
+  pathsPage.includes('<span>تعيين</span>'),
   'the learning-path Assign action has no label',
+);
+assert.ok(
+  coursesPage.includes('<span>تعيين</span>'),
+  'the course Assign action label drifted from the shared Arabic term',
 );
 assert.ok(
   !coursesPage.includes('action-update'),
@@ -322,6 +326,7 @@ for (const call of [
   'deleteCourseQuestion(',
   'listAssignments(',
   'updateAssignment(',
+  'removeAssignment(',
   'getLearningPath(',
   'setPathCourses(',
 ]) {
@@ -335,8 +340,24 @@ assert.ok(
   'path courses are not read before the replace is sent',
 );
 assert.ok(
-  detailsModal.includes("status: 'CANCELLED'"),
-  'removing an assigned user does not cancel the assignment',
+  detailsModal.includes('{ hidden: newHiddenState }'),
+  'Hide no longer sends the hidden flag it toggles',
+);
+assert.ok(
+  !/updateAssignment\([^)]*\{ hidden: true \}/.test(detailsModal),
+  'Remove still hides the assignment instead of deleting it',
+);
+assert.ok(
+  apiClient.includes("method: 'DELETE'") && apiClient.includes('/assignments/${id}'),
+  'client is missing the assignment delete endpoint',
+);
+assert.ok(
+  !detailsModal.includes("busyId || assignment.status === 'COMPLETED'"),
+  'Remove still refuses to delete a finished assignment',
+);
+assert.ok(
+  detailsModal.includes('ستُحذف درجة هذا الكورس وسينخفض المعدل العام'),
+  'removing a finished course does not warn that the grade is lost',
 );
 assert.ok(
   !detailsModal.includes('scrim'),
@@ -360,4 +381,106 @@ assert.ok(
   'the superseded CourseReviewModal is still present',
 );
 
-console.log(`smoke: ${sourceFiles.length} source files OK`);
+// 7) Submission uploads travel as multipart files, not base64 JSON: the server
+// streams each part to disk and enforces the 5 MB submission budget while the
+// request arrives, so the client must hand it real bytes under the right names.
+assert.ok(
+  apiClient.includes('new FormData()') &&
+    apiClient.includes("form.append('voiceDurationSeconds'") &&
+    apiClient.includes("attachment.type === 'VOICE' ? 'voice' : 'images'"),
+  'submission upload does not build the multipart body the API expects',
+);
+assert.ok(
+  apiClient.includes('options.body instanceof FormData'),
+  'the HTTP client still forces Content-Type on a FormData body, which drops the boundary',
+);
+assert.ok(
+  /SubmissionAttachmentInput[\s\S]{0,400}file: Blob/.test(
+    fs.readFileSync(path.join(root, 'src', 'types', 'index.ts'), 'utf8'),
+  ),
+  'SubmissionAttachmentInput does not carry a Blob',
+);
+for (const file of ['services/api/client.ts', 'pages/StudentAssignment.tsx', 'types/index.ts']) {
+  const source = fs.readFileSync(path.join(root, 'src', file), 'utf8');
+  assert.ok(
+    !source.includes('dataBase64') && !source.includes('readAsBase64'),
+    `${file} still encodes attachments as base64`,
+  );
+}
+const studentPage = fs.readFileSync(
+  path.join(root, 'src', 'pages', 'StudentAssignment.tsx'),
+  'utf8',
+);
+assert.ok(
+  studentPage.includes('const MAX_SUBMISSION_BYTES = 5 * 1024 * 1024') &&
+    studentPage.includes('file: draft.file'),
+  'the student page does not apply the 5 MB budget to the files it sends',
+);
+
+const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+assert.match(html, /<html lang="ar" dir="rtl">/);
+assert.ok(!html.includes('fonts.googleapis.com'), 'fonts must be self-hosted');
+assert.ok(styles.includes('cairo-arabic.woff2') && styles.includes('cairo-latin.woff2'));
+const shell = fs.readFileSync(path.join(root, 'src/components/layout/AppShell.tsx'), 'utf8');
+assert.ok(shell.includes("label: 'الكورسات'") && shell.includes("label: 'المسارات التعليمية'"));
+
+const errorSource = fs.readFileSync(path.join(root, 'src/services/api/errorMessages.ar.ts'), 'utf8');
+const errorModule = ts.transpileModule(errorSource, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+}).outputText;
+const errorModuleUrl = `data:text/javascript;base64,${Buffer.from(errorModule).toString('base64')}`;
+const { arabicMessageForCode, arabicErrorMessages, FALLBACK_AR_MESSAGE } = await import(errorModuleUrl);
+for (const message of Object.values(arabicErrorMessages)) assert.match(message, /[\u0600-\u06ff]/);
+for (const code of ['UNKNOWN_CODE', '__proto__', 'constructor', 'toString']) {
+  assert.equal(arabicMessageForCode(code), FALLBACK_AR_MESSAGE);
+}
+for (const file of files(path.join(root, '../backend/src')).filter((f) => f.endsWith('.ts'))) {
+  const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
+  function visit(node) {
+    if (ts.isNewExpression(node) && node.expression.getText(source) === 'AppError') {
+      const code = node.arguments?.[1];
+      if (code && ts.isStringLiteral(code)) {
+        assert.ok(Object.hasOwn(arabicErrorMessages, code.text), `missing Arabic error: ${code.text}`);
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+}
+
+const clientModule = ts.transpileModule(apiClient, {
+  compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+}).outputText
+  .replace("'./errorMessages.ar'", JSON.stringify(errorModuleUrl))
+  .replace('import.meta.env.VITE_API_URL', "'/api/v1'");
+const originalFetch = globalThis.fetch;
+const originalStorage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value: { getItem: () => null, setItem() {}, removeItem() {} },
+});
+try {
+  const { api, ApiError } = await import(`data:text/javascript;base64,${Buffer.from(clientModule).toString('base64')}`);
+  globalThis.fetch = async () => new Response(JSON.stringify({ error: {
+    code: 'INVALID_CREDENTIALS', message: 'Invalid credentials.',
+  } }), { status: 401 });
+  await assert.rejects(api.me(), (error) => error instanceof ApiError
+    && error.status === 401 && error.code === 'INVALID_CREDENTIALS'
+    && error.message === arabicErrorMessages.INVALID_CREDENTIALS);
+  globalThis.fetch = async () => new Response('<html>Bad gateway</html>', { status: 502 });
+  await assert.rejects(api.me(), (error) => error.message === FALLBACK_AR_MESSAGE);
+  globalThis.fetch = async () => { throw new TypeError('Failed to fetch'); };
+  for (const request of [() => api.me(), () => api.loadSubmissionAttachment('test', 'image')]) {
+    await assert.rejects(request(), (error) => error instanceof TypeError
+      && error.message === arabicErrorMessages.NETWORK_ERROR);
+  }
+  const cancelled = new DOMException('Aborted', 'AbortError');
+  globalThis.fetch = async () => { throw cancelled; };
+  await assert.rejects(api.me(), (error) => error === cancelled);
+} finally {
+  globalThis.fetch = originalFetch;
+  if (originalStorage) Object.defineProperty(globalThis, 'localStorage', originalStorage);
+  else delete globalThis.localStorage;
+}
+
+console.log(`smoke: ${sourceFiles.length} source files OK; Arabic labels and API errors OK`);

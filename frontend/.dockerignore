@@ -1,0 +1,10 @@
+node_modules
+dist
+.env
+.env.*
+*.log
+tmp-*.ts
+tests
+Dockerfile
+.dockerignore
+BACKEND_INTEGRATION.md

@@ -31,7 +31,8 @@ npm install
 npm run dev                              # http://localhost:5173
 ```
 
-`GET /api/v1/health` is the smoke check. The Vite dev server proxies `/api/*` to
+`GET /health` is the smoke check — it sits outside the versioned prefix, so the
+URL is `http://localhost:4000/health`. The Vite dev server proxies `/api/*` to
 port 4000, so no absolute API URL is needed locally.
 
 Optionally seed demo accounts with `npm run prisma:seed` (see
@@ -62,6 +63,7 @@ edit `schema.prisma`, then `npm run prisma:migrate` in development.
 ```bash
 cd backend
 npm run typecheck        # tsc --noEmit
+npm test                 # node:test suite (USE_TEST_DB=1 adds the upload integration tests)
 npm run build            # compile to dist/
 npm run studio           # browse the database
 ```
@@ -94,8 +96,13 @@ npm run build            # typecheck + production bundle
 
 ## Repository rules
 
-- `node_modules/`, `dist/`, `coverage/`, `*.log` and all `.env` files are ignored;
-  `.env.example` files are the committed reference.
+- `node_modules/`, `dist/`, `coverage/`, `*.log`, the `uploads/` attachment
+  directory and all `.env` files are ignored; `.env.example` files are the
+  committed reference.
+- Submission attachments are files on disk under `UPLOAD_DIR` (`backend/uploads`
+  by default) with only their relative paths in PostgreSQL — that directory is
+  the part of the system that needs a persistent volume and a backup, and it is
+  deliberately never served as static content.
 - Scratch scripts named `tmp-*.ts` are ignored on purpose. Never commit one that
   mints a token or prints account data.
 - The API is versioned under `/api/v1`; keep `docs/API.md` and the OpenAPI file

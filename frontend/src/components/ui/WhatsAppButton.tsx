@@ -22,10 +22,10 @@ export default function WhatsAppButton({ phoneNumber, label }: WhatsAppButtonPro
       type="button"
       className="whatsapp-button"
       onClick={handleClick}
-      title={`Contact via WhatsApp (${phoneNumber})`}
+      title={`تواصل عبر واتساب (${phoneNumber})`}
     >
       <Icon name="whatsapp" />
-      <span>{label || 'WhatsApp'}</span>
+      <span>{label || 'واتساب'}</span>
     </button>
   );
 }

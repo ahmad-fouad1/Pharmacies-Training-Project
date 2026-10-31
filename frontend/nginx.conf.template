@@ -1,0 +1,60 @@
+server {
+    listen 80;
+    server_name _;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # A submission is capped at 5 MB by the API; the extra room is multipart framing.
+    client_max_body_size 8m;
+
+    gzip on;
+    gzip_min_length 1024;
+    gzip_types text/css application/javascript application/json image/svg+xml;
+
+    # `add_header` in a location replaces the inherited set, so every location
+    # that adds a caching directive re-includes the security headers.
+    location = /index.html {
+        include /etc/nginx/snippets/app-headers.conf;
+        add_header Cache-Control "no-cache" always;
+    }
+
+    # A cached service worker would keep serving a stale app shell after a deploy.
+    location = /sw.js {
+        include /etc/nginx/snippets/app-headers.conf;
+        add_header Cache-Control "no-store" always;
+    }
+
+    # Filenames are content-hashed by the build, so these never change in place.
+    location /assets/ {
+        include /etc/nginx/snippets/app-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable" always;
+        try_files $uri =404;
+    }
+
+    location /api/ {
+        proxy_pass ${API_UPSTREAM};
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+
+    location = /health {
+        proxy_pass ${API_UPSTREAM};
+        proxy_set_header Host $host;
+        access_log off;
+    }
+
+    location / {
+        include /etc/nginx/snippets/app-headers.conf;
+        try_files $uri $uri/ /index.html;
+    }
+}
+
+# Optional TLS server block for the VPS. A glob that matches nothing is valid, so
+# the image also runs plain HTTP (local testing, or HTTP behind a TLS terminator).
+include /etc/nginx/tls/*.conf;

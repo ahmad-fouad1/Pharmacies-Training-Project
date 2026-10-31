@@ -8,8 +8,12 @@ info:
     Base prefix: /api/v1 (GET /health sits outside the prefix).
 
     Protected endpoints require a Bearer JWT (Authorization: Bearer &lt;accessToken&gt;).
-    Authorization has two roles: ADMIN and STUDENT. Student endpoints under /me
-    act only on the caller's own data.
+    Authorization has three roles: ADMIN, MANAGER and STUDENT. Routes under /me
+    act only on the caller's own data. MANAGER is a learner — it keeps the whole
+    /me portal and adds branch-scoped reads: the student directory, one learner's
+    statistics profile (GET /api/v1/users/{id}/profile) and the analytics
+    overview. Every one of those is pinned to the manager's own branch whatever
+    the query says, and an id outside it answers 404 rather than 403.
 
     Every error uses one envelope: {"error":{"code":"...","message":"..."}}
     (see the Error schema). Every list endpoint accepts ?page= (default 1) and
@@ -33,6 +37,7 @@ tags:
   - name: Student
   - name: Submissions
   - name: Students
+  - name: Analytics
 security:
   - BearerAuth: []
 paths:
@@ -120,6 +125,49 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/users/{id}/profile:
+    parameters:
+      - $ref: '#/components/parameters/studentId'
+    get:
+      operationId: getLearnerProfile
+      tags: [Users]
+      summary: One learner's statistics profile
+      description: >-
+        Admin or manager. The /me/profile page for somebody else: the directory
+        row plus exactly what GET /api/v1/me/dashboard and
+        GET /api/v1/me/stats return for that learner, so the score and rank
+        arithmetic is never forked for the viewer. An ADMIN reaches any learner;
+        a MANAGER reaches only learners of their own branch. An unknown id, an
+        administrator id and an out-of-branch id all answer 404 USER_NOT_FOUND,
+        so the response never reveals that the account exists elsewhere.
+      responses:
+        '200':
+          description: The learner, their dashboard and their statistics.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user:
+                    allOf:
+                      - $ref: '#/components/schemas/StudentListItem'
+                      - type: object
+                        properties:
+                          branchId: { type: string }
+                        required: [branchId]
+                  dashboard: { $ref: '#/components/schemas/Dashboard' }
+                  stats: { $ref: '#/components/schemas/LearningStats' }
+                required: [user, dashboard, stats]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: USER_NOT_FOUND — unknown id, an administrator, or a learner outside the caller's branch.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/account-requests:
     get:
       operationId: listAccountRequests
@@ -173,7 +221,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  user: { $ref: '#/components/schemas/StudentAccount' }
+                  user: { $ref: '#/components/schemas/StudentListItem' }
                 required: [user]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -559,7 +607,7 @@ paths:
       tags: [Courses]
       summary: Users already assigned to a course
       description: >-
-        Admin only. Returns the ids of every user holding a non-CANCELLED
+        Admin only. Returns the ids of every user holding a non-hidden
         assignment to this course, so the assign dialog can offer only students
         who are not on the course yet.
       parameters:
@@ -590,9 +638,10 @@ paths:
       tags: [Courses]
       summary: Students still assignable to a course
       description: >-
-        Admin only. Returns role STUDENT accounts (admins never appear) that hold
-        no non-CANCELLED assignment to this course, so a student whose assignment
-        was cancelled is offered again. There is no request body — the course is
+        Admin only. Returns learner accounts (MANAGER or STUDENT; admins never
+        appear) that hold
+        no non-hidden assignment to this course, so a student whose assignment
+        was hidden is offered again. There is no request body — the course is
         identified by the path parameter alone. Filters are applied before
         pagination and meta.total counts only matching not-yet-assigned students,
         so the assign dialog can page through the real remaining set.
@@ -650,7 +699,8 @@ paths:
       tags: [Courses]
       summary: Assign a course by profile filters
       description: >-
-        Admin only. Bulk-assigns one course to every ACTIVE student matching
+        Admin only. Bulk-assigns one course to every ACTIVE learner (STUDENT or
+        MANAGER) matching
         the filters — AND across filter types, OR within each name list, names
         matched case-insensitively. Per student: a course owned by an active
         learning path is a CONFLICT (the owning path is named), an open or
@@ -1098,7 +1148,8 @@ paths:
       tags: [Learning Paths]
       summary: Students still assignable to a learning path
       description: >-
-        Admin only. Returns role STUDENT accounts (admins never appear) with no
+        Admin only. Returns learner accounts (MANAGER or STUDENT; admins never
+        appear) with no
         user_learning_path row for this path. Membership rows carry no status, so
         unlike the course equivalent there is no cancelled rule to apply — a
         removed student is simply no longer a row and is offered again. There is
@@ -1227,11 +1278,15 @@ paths:
       tags: [Learning Paths]
       summary: Assign the path to explicit students
       description: >-
-        Admin only. Max 100 unique userIds. Existing course assignments are never
-        duplicated or reset: non-cancelled ones are re-linked to the path (status
-        and dates kept), cancelled ones are revived with a fresh schedule, and a
-        course already owned by another path is skipped and reported. Each
-        student is processed in its own transaction.
+        Admin only. Max 100 unique userIds; every one must be an ACTIVE learner
+        (STUDENT or MANAGER). A learner holds at most one assignment row per
+        course, enforced by the database, so this endpoint never duplicates or
+        resets one: a row already owned by another path is skipped and reported,
+        any other existing row (hidden or not, whatever its status) only gets the
+        path columns stamped on it and keeps its dates, status and visibility,
+        and a course with no row at all is scheduled with a fresh NOT_STARTED
+        assignment. The path enrollment row is always written, even when no
+        course needs changing. Each student is processed in its own transaction.
       requestBody:
         required: true
         content:
@@ -1244,7 +1299,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/AssignResponse' }
         '400':
-          description: VALIDATION_ERROR or USER_NOT_FOUND (unknown user ids listed in the message).
+          description: >-
+            VALIDATION_ERROR, USER_NOT_FOUND (unknown user ids listed in the
+            message) or USER_NOT_ASSIGNABLE (a user who is not an ACTIVE student
+            or manager; offenders named with role and status).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1268,7 +1326,8 @@ paths:
       tags: [Learning Paths]
       summary: Assign the path by profile filters
       description: >-
-        Admin only. Targets every ACTIVE STUDENT matching the filters. Filter
+        Admin only. Targets every ACTIVE learner (STUDENT or MANAGER) matching
+        the filters. Filter
         types combine with AND (gender AND jobs AND branches); values inside
         jobNames/branchNames combine with OR. Names match case-insensitively and
         must all exist.
@@ -1306,8 +1365,11 @@ paths:
       description: >-
         Admin only. Provide durationDays (1–365, defaults to the course's
         defaultDurationDays) or dueDate — never both. startDate defaults to today
-        (UTC); dueDate = start + duration − 1. A course actively owned by a
-        learning path is rejected; assign the path instead.
+        (UTC); dueDate = start + duration − 1. The learner must be an ACTIVE
+        student or manager. A learner holds at most one assignment row per
+        course, so an existing row (whatever its status or visibility) is
+        rejected instead of duplicated, and a course actively owned by a learning
+        path is rejected too — assign the path instead.
       requestBody:
         required: true
         content:
@@ -1329,7 +1391,10 @@ paths:
                   assignment: { $ref: '#/components/schemas/AdminAssignment' }
                 required: [assignment]
         '400':
-          description: VALIDATION_ERROR or USER_NOT_FOUND (unknown userId, HTTP 400).
+          description: >-
+            VALIDATION_ERROR, USER_NOT_FOUND (unknown userId) or
+            USER_NOT_ASSIGNABLE (the user is not an ACTIVE student or manager) —
+            all HTTP 400.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1341,7 +1406,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: ASSIGNMENT_ALREADY_OPEN or COURSE_IN_LEARNING_PATH (names the owning path).
+          description: ASSIGNMENT_ALREADY_EXISTS or COURSE_IN_LEARNING_PATH (names the owning path).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1361,7 +1426,7 @@ paths:
           schema: { type: string }
         - name: status
           in: query
-          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
         - name: overdue
           in: query
           description: 'true → only open assignments past their due day; false → excludes them.'
@@ -1426,11 +1491,14 @@ paths:
       tags: [Assignments]
       summary: Update assignment status and/or schedule
       description: >-
-        Admin only. Status transitions: NOT_STARTED → IN_PROGRESS|CANCELLED,
-        IN_PROGRESS → COMPLETED|CANCELLED, COMPLETED is final,
-        CANCELLED → NOT_STARTED (re-open clears startedAt/completedAt). Schedule
-        edits (startDate/durationDays/dueDate) are allowed only while
-        NOT_STARTED. There is no DELETE — cancel instead.
+        Admin only. Status transitions: NOT_STARTED → IN_PROGRESS,
+        IN_PROGRESS → COMPLETED, COMPLETED → IN_PROGRESS (reopen: clears
+        completedAt, keeps videoEndedAt, unlocks answers and uploads). Anything
+        else is rejected. Schedule edits (startDate/durationDays/dueDate) are
+        allowed only while NOT_STARTED. `hidden` is a separate boolean, not a
+        status: PATCH { hidden: true } is Hide — the student stops seeing the
+        course while the row, its dates, grade, submission and answers all stay
+        untouched. Use DELETE for the destructive removal.
       requestBody:
         required: true
         content:
@@ -1468,6 +1536,39 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: removeAssignment
+      tags: [Assignments]
+      summary: Remove the assignment and everything the learner produced for the course
+      description: >-
+        Admin only. The destructive counterpart of Hide, and it works on any
+        status including COMPLETED. One transaction deletes the assignment row,
+        every timed answer for the course's questions (active or not), the
+        course submission with its attachments and review, and the learner's
+        performance-log rows for that course. Their aggregate learning stats are
+        then rebuilt from the rows that remain, so counters and the performance
+        score stay consistent. The learning-path enrollment is left alone.
+        There is no undo — Hide is the reversible option.
+      responses:
+        '200':
+          description: What was deleted.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { $ref: '#/components/schemas/RemovedAssignment' }
+                required: [removed]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/me/assignments:
     get:
       operationId: listMyAssignments
@@ -1477,7 +1578,7 @@ paths:
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+          schema: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
         - $ref: '#/components/parameters/page'
         - $ref: '#/components/parameters/pageSize'
       responses:
@@ -1574,6 +1675,111 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/video-ended:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    post:
+      operationId: markMyAssignmentVideoEnded
+      tags: [Student]
+      summary: Report that the lesson video reached its end
+      description: >-
+        The student's player calls this when a native video fires `ended` or the
+        YouTube IFrame API reports state 0 (ENDED). No body. Only the first
+        report is stored, so replaying the lesson cannot move videoEndedAt, and
+        a report while the assignment is not IN_PROGRESS stores nothing.
+      responses:
+        '200':
+          description: The stored stamp, null when nothing has been recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  videoEndedAt: { type: string, format: date-time, nullable: true }
+                required: [videoEndedAt]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/assignmentId'
+    post:
+      operationId: completeMyAssignment
+      tags: [Student]
+      summary: Ask the portal to finish the course
+      description: >-
+        Nothing completes a course by itself: the student asks, the server
+        decides. All rules must hold — the assignment is IN_PROGRESS,
+        videoEndedAt is set, a submission record exists for this student and
+        course, and that submission holds at least one IMAGE attachment
+        (voice-only is not enough). The average question score is not a rule;
+        scorePercent is reported for information and feeds the performance rate
+        once the course completes. Unmet rules answer 200 with the evaluation,
+        never a 4xx. Finishing after dueDate is allowed, and completedLate tells
+        admins.
+      responses:
+        '200':
+          description: Assignment detail plus why it was or was not completed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  assignment: { $ref: '#/components/schemas/StudentAssignment' }
+                  evaluation:
+                    nullable: true
+                    allOf:
+                      - $ref: '#/components/schemas/CompletionEvaluation'
+                required: [assignment, evaluation]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: ASSIGNMENT_NOT_IN_PROGRESS (NOT_STARTED or COMPLETED).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/assignments/{id}/skipping-policy:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: Get video skipping policy for an assignment
+      description: >-
+        Returns whether the student is allowed to seek forward/backward in the
+        lesson video. Controlled by the `skipping` field on the assignment.
+      tags: [Student]
+      responses:
+        '200':
+          description: Skipping policy for this assignment.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  skipping: { type: string, enum: [ALLOWED, NOT_ALLOWED] }
+                required: [skipping]
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: ASSIGNMENT_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/me/assignments/{id}/questions:
     parameters:
@@ -1675,30 +1881,75 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/stats:
+    get:
+      operationId: getMyLearningStats
+      tags: [Student]
+      summary: My learning statistics
+      description: >-
+        Every figure the profile page shows: stored counters, derived averages,
+        and competition ranks (ties share a rank, so the floor is #1 of 1).
+        Always 200 — a learner with no user_learning_stats row is answered with
+        zeroed aggregates, a live totalCoursesAssigned count and id null, not a
+        404.
+      responses:
+        '200':
+          description: Learning statistics.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LearningStats' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
   /api/v1/me/assignments/{id}/submissions:
     parameters:
       - $ref: '#/components/parameters/assignmentId'
     post:
       operationId: submitMyAssignment
       tags: [Student]
-      summary: Submit course work (full replace)
+      summary: Submit course work (additive upload)
       description: >-
-        One submission per student per course; the body is the complete set of
-        files (full replace on resubmit → 200, first submit → 201). Rules: at
-        least one file, at most 10 images, at most one voice recording; each
-        file is capped at MAX_ATTACHMENT_BYTES (default 10 MB) after base64
-        decoding; image mime must be image/* (SVG rejected), voice must be
-        audio/*; durationSeconds is allowed only for voice. Allowed only while
-        the assignment is IN_PROGRESS and the submission is not reviewed.
-        The route's JSON body limit scales with MAX_ATTACHMENT_BYTES (413 beyond it).
+        One submission per student per course, sent as multipart/form-data:
+        files in the `images` part (at most 10 per request) and/or the `voice`
+        part (one per request), plus the optional text part
+        `voiceDurationSeconds` (whole number, 1-3600). At least one file is
+        required. New files are appended to the
+        ones already stored (first submit -> 201, later uploads -> 200).
+        Every byte of the submission - already stored plus incoming - must fit
+        MAX_SUBMISSION_BYTES (5 MB); the body is streamed to disk, so an
+        oversized upload is cut off while it arrives instead of after being
+        buffered. The part name fixes the attachment type and the file kind
+        comes from the file's own leading bytes, never from the client-declared
+        MIME: images are JPEG, PNG, WebP, HEIC or AVIF and audio is WebM, Ogg or
+        M4A - anything else, SVG included, is INVALID_ATTACHMENT_CONTENT.
+        Allowed only while the assignment is IN_PROGRESS and the submission is
+        not reviewed. Bytes live under UPLOAD_DIR as
+        submissions/{submissionId}/{attachmentId}.{ext}; the database and every
+        response hold only the metadata.
       requestBody:
         required: true
         content:
-          application/json:
-            schema: { $ref: '#/components/schemas/SubmissionCreate' }
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                images:
+                  type: array
+                  maxItems: 10
+                  description: Image files. The part name makes them IMAGE attachments.
+                  items: { type: string, format: binary }
+                voice:
+                  type: array
+                  maxItems: 1
+                  description: The single recording; makes it a VOICE attachment.
+                  items: { type: string, format: binary }
+                voiceDurationSeconds:
+                  type: string
+                  pattern: '^\d+$'
+                  description: Whole seconds between 1 and 3600; VOICE submissions only.
       responses:
         '200':
-          description: Submission replaced.
+          description: Submission updated with the new files.
           content:
             application/json:
               schema:
@@ -1716,7 +1967,10 @@ paths:
                   submission: { $ref: '#/components/schemas/Submission' }
                 required: [submission]
         '400':
-          description: VALIDATION_ERROR (attachment rules) or ATTACHMENT_TOO_LARGE (decoded size).
+          description: >-
+            VALIDATION_ERROR (no file, too many files, bad voiceDurationSeconds)
+            or INVALID_ATTACHMENT_CONTENT (bytes are not a supported format, or
+            the wrong family for the part they arrived in).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1732,7 +1986,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '413':
-          description: PAYLOAD_TOO_LARGE (JSON body above the route limit).
+          description: ATTACHMENT_TOO_LARGE (the 5 MB submission budget is exceeded).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1747,7 +2001,8 @@ paths:
       tags: [Student]
       summary: Remove one attachment
       description: >-
-        Removes the file and refreshes submittedAt. Deleting the last file
+        Removes the attachment row and the file stored under UPLOAD_DIR, then
+        refreshes submittedAt. Deleting the last file
         deletes the empty submission and returns { submission: null }. Same
         gates as submitting (IN_PROGRESS, not reviewed).
       responses:
@@ -1771,6 +2026,50 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
           description: ASSIGNMENT_NOT_IN_PROGRESS or SUBMISSION_ALREADY_REVIEWED.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/me/submissions/attachments/{attachmentId}/preview:
+    parameters:
+      - $ref: '#/components/parameters/attachmentId'
+    get:
+      operationId: previewMySubmissionAttachment
+      tags: [Student]
+      summary: Stream one of my own attachments
+      description: >-
+        The student reads back a file they submitted. Ownership is decided from
+        the authenticated user, not from the path, so an attachment of someone
+        else is ATTACHMENT_NOT_FOUND rather than 403. Identical response to the
+        admin preview: same inline disposition, same Range support, same
+        nosniff / sandbox CSP / no-store headers, streamed from UPLOAD_DIR.
+      responses:
+        '200':
+          description: Full attachment bytes.
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+        '206':
+          description: Partial content for a valid Range header (Content-Range included).
+          content:
+            image/*:
+              schema: { type: string, format: binary }
+            audio/*:
+              schema: { type: string, format: binary }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: >-
+            ATTACHMENT_NOT_FOUND (no such attachment, or not the caller's) or
+            ATTACHMENT_FILE_MISSING (the row outlived its file).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '416':
+          description: 'Unsatisfiable Range header (Content-Range: bytes */total).'
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1845,10 +2144,15 @@ paths:
       tags: [Submissions]
       summary: Stream an attachment inline
       description: >-
-        Admin only. Serves the raw bytes with Content-Disposition: inline so the
-        browser renders images / plays audio. Supports HTTP Range requests for
-        seeking (Accept-Ranges: bytes). Hardened with X-Content-Type-Options:
-        nosniff, a sandbox CSP, and private no-store caching.
+        Admin only. Streams the file from disk (the row keeps only its path
+        relative to UPLOAD_DIR) with Content-Disposition: inline so the
+        browser renders images / plays audio; the Content-Type is the one stored
+        with the attachment. Supports HTTP Range requests for seeking
+        (Accept-Ranges: bytes). Hardened with X-Content-Type-Options:
+        nosniff, a sandbox CSP, and private no-store caching. The upload
+        directory is never exposed as static content - this endpoint, and the
+        student's own /api/v1/me/submissions/attachments/{attachmentId}/preview,
+        are the only way to reach a stored file.
       responses:
         '200':
           description: Full attachment bytes.
@@ -1868,7 +2172,9 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: SUBMISSION_NOT_FOUND or ATTACHMENT_NOT_FOUND.
+          description: >-
+            SUBMISSION_NOT_FOUND, ATTACHMENT_NOT_FOUND (id not part of this
+            submission) or ATTACHMENT_FILE_MISSING (the row outlived its file).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -1937,7 +2243,11 @@ paths:
       operationId: listStudents
       tags: [Students]
       summary: List students
-      description: Admin only. Directory of role STUDENT accounts (admins never appear). Ordered by createdAt desc.
+      description: >-
+        Admin or manager. Directory of learner accounts (MANAGER or STUDENT;
+        admins never appear). Ordered by createdAt desc. A MANAGER sees only
+        learners of their own branch — the service pins branchId to theirs, so
+        the query parameter cannot widen the roster.
       parameters:
         - name: search
           in: query
@@ -1982,7 +2292,11 @@ paths:
       operationId: getStudent
       tags: [Students]
       summary: Get a student
-      description: Admin only. Adds learning-path memberships and assignment/submission stats.
+      description: >-
+        Admin or manager. Adds learning-path memberships and assignment/submission
+        stats. A MANAGER is pinned to their own branch: a learner elsewhere is
+        reported missing rather than forbidden, so the answer never confirms that
+        the id exists in another branch.
       responses:
         '200':
           description: Student profile.
@@ -1997,7 +2311,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          description: STUDENT_NOT_FOUND — not a learner account (admins never appear), or outside the caller's branch for a MANAGER.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2008,10 +2322,11 @@ paths:
       tags: [Students]
       summary: Promote a student to admin
       description: >-
-        Admin only. Promotes the student to an ACTIVE ADMIN with the provided
+        Admin only. Promotes a learner (STUDENT or MANAGER) to an ACTIVE ADMIN
+        with the provided
         email (admins must have an email). One-way — there is no demote. The
-        account leaves the students directory and every other role: STUDENT
-        scope, including the profile filters behind assignby. Authorization
+        account leaves the students directory and every other learner scope,
+        including the profile filters behind assignby. Authorization
         re-reads the role from the database on every request, so a token the
         user already holds grants admin access on its next use — they do not
         have to log in again. The email and role change are a single atomic
@@ -2031,7 +2346,7 @@ paths:
               schema:
                 type: object
                 properties:
-                  user: { $ref: '#/components/schemas/StudentAccount' }
+                  user: { $ref: '#/components/schemas/StudentListItem' }
                 required: [user]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -2060,7 +2375,7 @@ paths:
       tags: [Students]
       summary: Activate a student account
       description: >-
-        Admin only. Sets an INACTIVE or SUSPENDED student to ACTIVE so they can
+        Admin only. Sets an INACTIVE or SUSPENDED learner to ACTIVE so they can
         log in. Activating an already-active account returns
         ACCOUNT_ALREADY_ACTIVE.
       responses:
@@ -2077,7 +2392,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes learners, MANAGER included).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2104,12 +2419,60 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes students).
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes learners, MANAGER included).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
           description: STUDENT_NOT_DELETABLE — the account still has training history.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students/{id}/role:
+    parameters:
+      - $ref: '#/components/parameters/studentId'
+    patch:
+      operationId: setStudentRole
+      tags: [Students]
+      summary: Make a learner a branch manager, or undo it
+      description: >-
+        Admin only. Switches a learner between STUDENT and MANAGER. A MANAGER
+        keeps learning exactly as a student does and gains the branch-scoped
+        reads: the students directory, this learner profile and the analytics
+        overview. Administrator accounts are deliberately out of reach — they are
+        appointed by POST /api/v1/students/{id} and this route cannot demote one,
+        so a stray click cannot remove an admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [STUDENT, MANAGER] }
+              required: [role]
+      responses:
+        '200':
+          description: The learner with its new role.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  user: { $ref: '#/components/schemas/StudentListItem' }
+                required: [user]
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND — no user with that id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '409':
+          description: USER_IS_ADMIN — administrators are changed through the promote route only.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2122,8 +2485,8 @@ paths:
       summary: Set a student's email address
       description: >-
         Admin only. Trims and lower-cases the address before storing it. Only
-        STUDENT accounts can be changed this way — targeting an administrator
-        returns INVALID_ROLE.
+        learner accounts (MANAGER or STUDENT) can be changed this way —
+        targeting an administrator returns INVALID_ROLE.
       parameters:
         - name: id
           in: path
@@ -2171,12 +2534,13 @@ paths:
       tags: [Students]
       summary: Set a student's password without a token
       description: >-
-        Admin only. Replaces the bcrypt hash so the student can sign in
+        Admin only. Replaces the bcrypt hash so the learner can sign in
         immediately. Unlike /api/v1/auth/reset-password nothing is emailed and
-        the account is not activated. Only STUDENT accounts are eligible — an
+        the account is not activated. Only learner accounts (STUDENT or
+        MANAGER) are eligible — an
         administrator must use the emailed reset flow, so one admin cannot
         silently take over a peer account (ADMIN_RESET_NOT_ALLOWED). Access
-        tokens already issued to the student remain valid until they expire,
+        tokens already issued to the learner remain valid until they expire,
         since tokens are stateless JWTs.
       parameters:
         - name: id
@@ -2206,12 +2570,54 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403':
-          description: Forbidden, or ADMIN_RESET_NOT_ALLOWED (target is not a student).
+          description: ADMIN_RESET_NOT_ALLOWED — the target is an ADMIN, not a learner account.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '404':
           description: USER_NOT_FOUND.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/analytics/overview:
+    get:
+      operationId: getAnalyticsOverview
+      tags: [Analytics]
+      summary: Statistics overview (leaderboard, attention, branches)
+      description: >-
+        Admin or manager. One payload for the Statistics page. A manager is
+        pinned to their own branch: branchId is ignored, the lists and the
+        branch comparison hold only that branch, and rank/totalRanked become the
+        branch ranking instead of the global one (branchScoped reports this).
+        Leaderboard and branch averages read user_learning_stats, so a learner
+        with no row is absent from both; late and overdue courses are read from
+        the assignment rows and do surface such a learner. lowThreshold only
+        filters attention.lowPerformers. For an admin branchId scopes the
+        leaderboard and both attention lists, while global ranks, branch ranks
+        and the branch comparison are always computed over every learner, so
+        filtering never changes what a rank means.
+      parameters:
+        - name: lowThreshold
+          in: query
+          schema: { type: integer, minimum: 0, maximum: 100, default: 50 }
+        - name: branchId
+          in: query
+          required: false
+          description: Restrict the lists to one branch. Omit for every branch. Ignored for a manager, who is always scoped to their own branch.
+          schema: { type: string }
+      responses:
+        '200':
+          description: Statistics overview.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AnalyticsOverview' }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: BRANCH_NOT_FOUND — no branch with the queried branchId.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2279,7 +2685,7 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
     Forbidden:
-      description: FORBIDDEN — authenticated but the role is not ADMIN.
+      description: FORBIDDEN — authenticated but the caller's role is not allowed; the message names the accepted roles (e.g. "requires ADMIN or MANAGER access").
       content:
         application/json:
           schema: { $ref: '#/components/schemas/Error' }
@@ -2336,7 +2742,7 @@ components:
         phone: { type: string }
         email: { type: string, nullable: true }
         gender: { type: string, enum: [MALE, FEMALE] }
-        role: { type: string, enum: [ADMIN, STUDENT] }
+        role: { type: string, enum: [ADMIN, MANAGER, STUDENT] }
         status: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
         branchId: { type: string }
         jobId: { type: string }
@@ -2356,13 +2762,6 @@ components:
         branch: { $ref: '#/components/schemas/ReferenceItem' }
         job: { $ref: '#/components/schemas/ReferenceItem' }
       required: [id, name, phone, gender, status, requestedAt, branch, job]
-    StudentAccount:
-      allOf:
-        - $ref: '#/components/schemas/StudentListItem'
-        - type: object
-          properties:
-            role: { type: string, enum: [ADMIN, STUDENT] }
-          required: [role]
     PromoteRequest:
       type: object
       properties:
@@ -2530,7 +2929,7 @@ components:
         title: { type: string }
         defaultDurationDays: { type: integer }
         durationDays: { type: integer, nullable: true, description: Per-course override; null = inherit. }
-        effectiveDurationDays: { type: integer, description: max(1, override ?? course default). }
+        effectiveDurationDays: { type: integer, description: "max(1, override ?? course default)." }
       required: [courseOrder, courseId, title, defaultDurationDays, durationDays, effectiveDurationDays]
     PathCourseEntry:
       type: object
@@ -2613,15 +3012,16 @@ components:
     CourseOutcome:
       type: object
       description: >-
-        One entry per course. outcome SCHEDULED/REVIVED carry startDate+dueDate;
-        LINKED carries dueDate; ALREADY_IN_PATH carries nothing extra;
-        SKIPPED_CONFLICT carries pathId+pathName of the owning path.
+        One entry per course. SCHEDULED carries startDate+dueDate (a fresh
+        NOT_STARTED row); LINKED carries dueDate (an existing row, hidden or
+        not, only got the path columns stamped); ALREADY_IN_PATH carries nothing
+        extra; SKIPPED_CONFLICT carries pathId+pathName of the owning path.
       properties:
         courseId: { type: string }
         title: { type: string }
         outcome:
           type: string
-          enum: [SCHEDULED, LINKED, REVIVED, ALREADY_IN_PATH, SKIPPED_CONFLICT]
+          enum: [SCHEDULED, LINKED, ALREADY_IN_PATH, SKIPPED_CONFLICT]
         startDate: { type: string, format: date, nullable: true }
         dueDate: { type: string, format: date, nullable: true }
         pathId: { type: string, nullable: true }
@@ -2632,17 +3032,16 @@ components:
       properties:
         userId: { type: string }
         name: { type: string }
-        status: { type: string, enum: [ASSIGNED, UPDATED, NO_CHANGES], description: ASSIGNED = new path enrollment, UPDATED = existing enrollment changed, NO_CHANGES = nothing to do. }
-        finalDueDate: { type: string, format: date, nullable: true }
+        status: { type: string, enum: [ASSIGNED, UPDATED, NO_CHANGES], description: "ASSIGNED = path enrollment created by this call and at least one course changed, UPDATED = existing enrollment touched, NO_CHANGES = no course needed a change (the enrollment row is still written when missing)." }
+        finalDueDate: { type: string, format: date, description: "Latest due date across the path; falls back to startDate." }
         scheduled: { type: integer }
         linked: { type: integer }
-        revived: { type: integer }
         alreadyInPath: { type: integer }
         conflicts: { type: integer }
         courses:
           type: array
           items: { $ref: '#/components/schemas/CourseOutcome' }
-      required: [userId, name, status, finalDueDate, scheduled, linked, revived, alreadyInPath, conflicts, courses]
+      required: [userId, name, status, finalDueDate, scheduled, linked, alreadyInPath, conflicts, courses]
     AssignSummary:
       type: object
       properties:
@@ -2651,10 +3050,9 @@ components:
         unchangedUsers: { type: integer }
         scheduledCourses: { type: integer }
         linkedCourses: { type: integer }
-        revivedCourses: { type: integer }
         alreadyInPathCourses: { type: integer }
         conflicts: { type: integer }
-      required: [assignedUsers, updatedUsers, unchangedUsers, scheduledCourses, linkedCourses, revivedCourses, alreadyInPathCourses, conflicts]
+      required: [assignedUsers, updatedUsers, unchangedUsers, scheduledCourses, linkedCourses, alreadyInPathCourses, conflicts]
     AssignResponse:
       type: object
       properties:
@@ -2682,7 +3080,7 @@ components:
                 jobNames: { type: array, items: { type: string } }
                 branchNames: { type: array, items: { type: string } }
               required: [gender, jobNames, branchNames]
-            matchedUsers: { type: integer, description: ACTIVE STUDENTs matching the filters (always assigned). }
+            matchedUsers: { type: integer, description: ACTIVE learners (STUDENT or MANAGER) matching the filters (always assigned). }
           required: [filters, matchedUsers]
         - $ref: '#/components/schemas/AssignResponse'
     AssignmentCreate:
@@ -2703,16 +3101,36 @@ components:
           type: string
           format: date
           description: Mutually exclusive with durationDays; span from start must be ≤ 365 days.
+        skipping:
+          type: string
+          enum: [ALLOWED, NOT_ALLOWED]
+          description: Whether the student may seek forward/backward in the lesson video. Defaults to NOT_ALLOWED.
       required: [userId, courseId]
     AssignmentUpdate:
       description: Any subset, at least one key. durationDays and dueDate are mutually exclusive.
       type: object
       minProperties: 1
       properties:
-        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
         durationDays: { type: integer, minimum: 1, maximum: 365 }
         startDate: { type: string, format: date }
         dueDate: { type: string, format: date }
+        skipping: { type: string, enum: [ALLOWED, NOT_ALLOWED], description: Whether the student may seek in the lesson video. }
+        hidden: { type: boolean, description: "Hide (true) or show (false) the assignment. Soft and reversible: status, dates, grade, submission and answers are untouched. DELETE is the destructive alternative." }
+    RemovedAssignment:
+      type: object
+      description: What DELETE /assignments/{id} removed for one learner and one course.
+      properties:
+        assignmentId: { type: string }
+        userId: { type: string }
+        userName: { type: string }
+        courseId: { type: string }
+        courseTitle: { type: string }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED], description: The status the deleted row held. }
+        submissions: { type: integer, description: Course submissions deleted (attachments and reviews cascade with them). }
+        questionAnswers: { type: integer, description: Timed answers deleted for this course's questions. }
+        performanceLogs: { type: integer, description: Performance-log rows removed, so the rebuilt score no longer counts them. }
+      required: [assignmentId, userId, userName, courseId, courseTitle, status, submissions, questionAnswers, performanceLogs]
     AdminAssignment:
       type: object
       properties:
@@ -2737,9 +3155,11 @@ components:
         durationDays: { type: integer }
         startDate: { type: string, format: date }
         dueDate: { type: string, format: date }
-        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
         startedAt: { type: string, format: date-time, nullable: true }
         completedAt: { type: string, format: date-time, nullable: true }
+        videoEndedAt: { type: string, format: date-time, nullable: true }
+        completedLate: { type: boolean, description: COMPLETED with completedAt past the due day. }
         overdue: { type: boolean, description: Open status and due day already past (UTC). }
         learningPath:
           nullable: true
@@ -2751,7 +3171,10 @@ components:
             courseOrder: { type: integer, nullable: true }
           required: [id, name, courseOrder]
         pathLinkRemovedAt: { type: string, format: date-time, nullable: true }
-      required: [id, userId, user, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, overdue, learningPath, pathLinkRemovedAt]
+        performanceRate: { type: number, nullable: true, description: User performance rate for this assignment. }
+        skipping: { type: string, enum: [ALLOWED, NOT_ALLOWED], default: ALLOWED }
+        hidden: { type: boolean, description: "Hide is soft: a hidden row never reaches the student, but keeps its status, dates, grade, submission and answers." }
+      required: [id, userId, user, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, videoEndedAt, completedLate, overdue, learningPath, pathLinkRemovedAt, performanceRate, skipping, hidden]
     StudentAssignment:
       type: object
       description: Never exposes learning-path fields.
@@ -2771,11 +3194,39 @@ components:
         durationDays: { type: integer }
         startDate: { type: string, format: date }
         dueDate: { type: string, format: date }
-        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+        status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
         startedAt: { type: string, format: date-time, nullable: true }
         completedAt: { type: string, format: date-time, nullable: true }
+        videoEndedAt: { type: string, format: date-time, nullable: true }
+        completedLate: { type: boolean, description: COMPLETED with completedAt past the due day. }
         overdue: { type: boolean }
-      required: [id, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, overdue]
+        performanceRate: { type: number, nullable: true, description: User performance rate for this assignment. }
+        skipping: { type: string, enum: [ALLOWED, NOT_ALLOWED], default: ALLOWED }
+        hidden: { type: boolean, description: "Hide is soft: a hidden row never reaches the student, but keeps its status, dates, grade, submission and answers." }
+      required: [id, courseId, course, durationDays, startDate, dueDate, status, startedAt, completedAt, videoEndedAt, completedLate, overdue, performanceRate, skipping, hidden]
+    CompletionEvaluation:
+      type: object
+      description: >-
+        Result of a manual finish. `null` evaluation means the assignment was
+        already COMPLETED and nothing changed.
+      properties:
+        completed: { type: boolean }
+        scorePercent:
+          type: number
+          nullable: true
+          description: Informational average over the course's active questions, used by the performance rate; null when it has none. Not a completion rule.
+        checks:
+          type: object
+          properties:
+            videoFinished: { type: boolean }
+            submissionRecorded: { type: boolean }
+            imageUploaded: { type: boolean }
+          required: [videoFinished, submissionRecorded, imageUploaded]
+        missing:
+          type: array
+          description: Student-facing reasons, empty when completed.
+          items: { type: string }
+      required: [completed, scorePercent, checks, missing]
     ProgressSummary:
       type: object
       description: Active questions only; answers stay counted after regrade/deactivation of the question is excluded.
@@ -2816,7 +3267,7 @@ components:
           properties:
             id: { type: string }
             courseId: { type: string }
-            status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED, CANCELLED] }
+            status: { type: string, enum: [NOT_STARTED, IN_PROGRESS, COMPLETED] }
           required: [id, courseId, status]
         questions:
           type: array
@@ -2844,7 +3295,7 @@ components:
             completed: { type: integer }
             cancelled: { type: integer }
             overdue: { type: integer }
-            dueSoon: { type: integer, description: Open, not overdue, due within 7 days. }
+            dueSoon: { type: integer, description: "Open, not overdue, due within 7 days." }
           required: [total, notStarted, inProgress, completed, cancelled, overdue, dueSoon]
         paths:
           type: array
@@ -2861,6 +3312,105 @@ components:
               nextDueDate: { type: string, format: date, nullable: true }
             required: [learningPathId, name, totalCourses, notStarted, inProgress, completed, cancelled, nextDueDate]
       required: [summary, paths]
+    LearningStats:
+      type: object
+      properties:
+        id: { type: string, nullable: true, description: Null when no stats row exists yet. }
+        userId: { type: string }
+        totalCoursesAssigned: { type: integer }
+        coursesCompleted: { type: integer }
+        coursesCompletedOnTime: { type: integer }
+        coursesCompletedLate: { type: integer }
+        totalLearningMinutes: { type: integer }
+        totalCompletionDays: { type: number }
+        totalQuestionsAnswered: { type: integer }
+        totalQuestionsCorrect: { type: integer }
+        totalQuestionsWrong: { type: integer }
+        totalTimeToAnswerSeconds: { type: integer }
+        totalPerformancePoints: { type: number, nullable: true, description: Normalized 0-10000 score; null until the first rated completion. }
+        lastActivityAt: { type: string, format: date-time, nullable: true }
+        updatedAt: { type: string, format: date-time }
+        successRate: { type: number, description: "(correct − wrong) / answered × 100, 0 when nothing answered." }
+        averageTimeToAnswer: { type: number, description: totalTimeToAnswerSeconds / totalQuestionsAnswered. }
+        averageCompletionDays: { type: number, description: totalCompletionDays / coursesCompleted. }
+        score: { type: number, description: totalPerformancePoints with null read as 0. }
+        overallRank: { type: integer, description: Competition rank — tied scores share a rank. }
+        totalRankedUsers: { type: integer }
+        branchRank: { type: integer }
+        branchTotalUsers: { type: integer }
+      required: [id, userId, totalCoursesAssigned, coursesCompleted, coursesCompletedOnTime, coursesCompletedLate, totalLearningMinutes, totalCompletionDays, totalQuestionsAnswered, totalQuestionsCorrect, totalQuestionsWrong, totalTimeToAnswerSeconds, totalPerformancePoints, lastActivityAt, updatedAt, successRate, averageTimeToAnswer, averageCompletionDays, score, overallRank, totalRankedUsers, branchRank, branchTotalUsers]
+    AnalyticsOverview:
+      type: object
+      properties:
+        lowThreshold: { type: integer, description: The threshold the lowPerformers list was built with. }
+        branchId: { type: string, nullable: true, description: The branch the lists were filtered to; null for an admin viewing every branch. A manager always gets their own branch id. }
+        branchScoped: { type: boolean, description: "true when the caller is a MANAGER, i.e. the payload only holds their branch and leaderboard rank/totalRanked are the branch ranking rather than the global one." }
+        leaderboard:
+          type: array
+          items:
+            type: object
+            properties:
+              rank: { type: integer, description: Global competition rank; tied scores share a rank. Branch rank instead when branchScoped. }
+              totalRanked: { type: integer, description: "Learners in the global ranking; for an admin this ignores the branchId filter, for a manager it is the size of their own branch ranking." }
+              branchRank: { type: integer, description: Competition rank among learners of the same branch. }
+              branchTotal: { type: integer, description: Learners in the row's own branch. }
+              userId: { type: string }
+              name: { type: string }
+              branchId: { type: string }
+              branchName: { type: string }
+              score: { type: integer, description: "totalPerformancePoints rounded, 0–10000." }
+              coursesCompleted: { type: integer }
+              totalCoursesAssigned: { type: integer }
+              completionRate: { type: integer, description: "coursesCompleted / totalCoursesAssigned × 100, 0 when nothing is assigned." }
+            required: [rank, totalRanked, branchRank, branchTotal, userId, name, branchId, branchName, score, coursesCompleted, totalCoursesAssigned, completionRate]
+        attention:
+          type: object
+          properties:
+            lateOrOverdue:
+              type: array
+              description: One row per visible course that missed its due day. OVERDUE rows are still open, LATE rows were finished after it.
+              items:
+                type: object
+                properties:
+                  assignmentId: { type: string }
+                  userId: { type: string }
+                  name: { type: string }
+                  phone: { type: string, description: "Stored as entered, for the contact button." }
+                  branchName: { type: string }
+                  courseId: { type: string }
+                  courseTitle: { type: string }
+                  kind: { type: string, enum: [OVERDUE, LATE] }
+                  dueDate: { type: string, format: date }
+                  completedAt: { type: string, format: date-time, nullable: true, description: null for an OVERDUE row. }
+                required: [assignmentId, userId, name, phone, branchName, courseId, courseTitle, kind, dueDate, completedAt]
+            lowPerformers:
+              type: array
+              items:
+                type: object
+                properties:
+                  assignmentId: { type: string }
+                  submissionId: { type: string, nullable: true, description: "CourseSubmission of the same user and course, found by (userId, courseId) since submissions are not linked to an assignment. null leaves the row read-only." }
+                  userId: { type: string }
+                  name: { type: string }
+                  branchName: { type: string }
+                  courseId: { type: string }
+                  courseTitle: { type: string }
+                  performanceRate: { type: number }
+                  dueDate: { type: string, format: date }
+                  completedAt: { type: string, format: date-time, nullable: true }
+                required: [assignmentId, submissionId, userId, name, branchName, courseId, courseTitle, performanceRate, dueDate, completedAt]
+          required: [lateOrOverdue, lowPerformers]
+        branches:
+          type: array
+          items:
+            type: object
+            properties:
+              branchId: { type: string }
+              branchName: { type: string }
+              learnerCount: { type: integer, description: Learners of this branch with at least one completed course. }
+              averageScore: { type: number, nullable: true, description: Average totalPerformancePoints over those learners; null when there are none. }
+            required: [branchId, branchName, learnerCount, averageScore]
+      required: [lowThreshold, branchId, branchScoped, leaderboard, attention, branches]
     AttachmentMeta:
       type: object
       description: Attachment metadata without the id (used in assignment-detail submission summaries).
@@ -2882,7 +3432,7 @@ components:
     ReviewSummary:
       type: object
       properties:
-        grade: { type: number, description: 0–100, up to two decimals. }
+        grade: { type: number, description: "0–100, up to two decimals." }
         textReview: { type: string, nullable: true }
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
@@ -2910,7 +3460,7 @@ components:
         submittedAt: { type: string, format: date-time }
         attachments:
           type: array
-          description: Metadata only — bytes are served via the preview endpoint.
+          description: Metadata only — the file itself is streamed by the admin or student preview endpoint, and no stored path is ever exposed.
           items: { $ref: '#/components/schemas/Attachment' }
         review:
           nullable: true
@@ -2964,34 +3514,6 @@ components:
                 title: { type: string }
               required: [id, title]
           required: [student, course]
-    SubmissionCreate:
-      type: object
-      properties:
-        attachments:
-          type: array
-          minItems: 1
-          maxItems: 11
-          description: At most 10 IMAGE and at most 1 VOICE attachment per submission.
-          items:
-            type: object
-            properties:
-              type: { type: string, enum: [IMAGE, VOICE] }
-              mimeType:
-                type: string
-                maxLength: 120
-                description: image/* for IMAGE (SVG rejected), audio/* for VOICE.
-              fileName: { type: string, maxLength: 255 }
-              durationSeconds:
-                type: integer
-                minimum: 1
-                maximum: 3600
-                description: VOICE only.
-              dataBase64:
-                type: string
-                format: byte
-                description: Raw file bytes, base64-encoded. Decoded size is capped at MAX_ATTACHMENT_BYTES (default 10 MB).
-            required: [type, mimeType, dataBase64]
-      required: [attachments]
     ReviewCreate:
       type: object
       properties:
@@ -3015,10 +3537,16 @@ components:
         email: { type: string, nullable: true }
         gender: { type: string, enum: [MALE, FEMALE] }
         status: { type: string, enum: [ACTIVE, INACTIVE, SUSPENDED] }
+        role:
+          type: string
+          enum: [ADMIN, MANAGER, STUDENT]
+          description: >-
+            Directory and picker lists only ever return learners (MANAGER or
+            STUDENT); ADMIN appears on the approve and promote responses.
         createdAt: { type: string, format: date-time }
         branch: { $ref: '#/components/schemas/ReferenceItem' }
         job: { $ref: '#/components/schemas/ReferenceItem' }
-      required: [id, name, phone, email, gender, status, createdAt, branch, job]
+      required: [id, name, phone, email, gender, status, role, createdAt, branch, job]
     StudentDetail:
       allOf:
         - $ref: '#/components/schemas/StudentListItem'

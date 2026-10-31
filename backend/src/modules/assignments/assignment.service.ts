@@ -8,10 +8,19 @@ import {
   toDateOnly,
   todayUtc,
 } from "../../lib/dates";
+import { sendPushNotification } from "../notifications/notifications.service";
 import { newId } from "../../lib/ids";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
+import { LEARNER_PRISMA_ROLES } from "../../lib/roles";
+import { removeStoredFiles } from "../../lib/storage";
 import { AppError } from "../../middleware/error";
+import {
+  recordCourseCompletion,
+  reverseCourseCompletion,
+  incrementAssignedCourses,
+  recomputeUserAggregateStats,
+} from "../learning-stats/learning-stats.service";
 import {
   MAX_ASSIGNMENT_DURATION_DAYS,
   type AnswerSubmissionInput,
@@ -30,19 +39,83 @@ const ROW_PRIORITY: Record<AssignmentStatus, number> = {
   IN_PROGRESS: 0,
   NOT_STARTED: 1,
   COMPLETED: 2,
-  CANCELLED: 3,
 };
 
-/** COMPLETED is terminal; cancelling is the only way out of a live assignment. */
+/** A finished course is not a dead end: an admin can send it back to IN_PROGRESS. */
 const ALLOWED_TRANSITIONS: Record<AssignmentStatus, AssignmentStatus[]> = {
-  NOT_STARTED: ["IN_PROGRESS", "CANCELLED"],
-  IN_PROGRESS: ["COMPLETED", "CANCELLED"],
-  COMPLETED: [],
-  CANCELLED: ["NOT_STARTED"],
+  NOT_STARTED: ["IN_PROGRESS"],
+  IN_PROGRESS: ["COMPLETED"],
+  COMPLETED: ["IN_PROGRESS"],
 };
 
 function isOpenStatus(status: AssignmentStatus): boolean {
   return status === "NOT_STARTED" || status === "IN_PROGRESS";
+}
+
+/** Late means the finish instant fell after the due calendar day, the same cut-off `overdue` uses. */
+function isLateCompletion(
+  status: AssignmentStatus,
+  completedAt: Date | null,
+  dueDate: Date,
+): boolean {
+  if (status !== "COMPLETED" || completedAt === null) return false;
+  return isOverdue(dueDate, completedAt);
+}
+
+/** Calculate performance rate based on timing and question scores. Returns null when D = 0 or data is incomplete. */
+function calculatePerformanceRate(params: {
+  startDate: Date;
+  dueDate: Date;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  questionScorePercent: number | null;
+}): number | null {
+  const { startDate, dueDate, startedAt, completedAt, questionScorePercent } = params;
+
+  // Can only calculate for completed assignments with both timestamps
+  if (!startedAt || !completedAt) return null;
+
+  // D in minutes, then convert to days for ratio calculations
+  const totalAvailableMinutes = dueDate.getTime() - startDate.getTime();
+  const D = totalAvailableMinutes / (1000 * 60 * 24); // Convert to days
+
+  // Edge case: same-day assignment makes timing formula meaningless
+  if (D === 0) return null;
+
+  // Start score S: rewards starting early
+  const startDelayMinutes = startedAt.getTime() - startDate.getTime();
+  const startDelayDays = startDelayMinutes / (1000 * 60 * 24);
+  const S = 100 * Math.max(0, Math.min(1, 1 - startDelayDays / D));
+
+  // Completion score C: piecewise formula
+  let C: number;
+  const completionDelayMinutes = completedAt.getTime() - dueDate.getTime();
+  const completionDelayDays = completionDelayMinutes / (1000 * 60 * 24);
+
+  if (completedAt <= dueDate) {
+    // On-time: rewards finishing early
+    const remainingDays = (dueDate.getTime() - completedAt.getTime()) / (1000 * 60 * 24);
+    C = 70 + 30 * Math.max(0, Math.min(1, remainingDays / D));
+  } else {
+    // Late: penalizes finishing after deadline
+    C = 70 * Math.max(0, Math.min(1, 1 - completionDelayDays / D));
+  }
+
+  // Timing score T
+  const T = 0.30 * S + 0.70 * C;
+
+  // Final performance rate P
+  let P: number;
+  if (questionScorePercent === null) {
+    // No questions: performance rate is purely timing-based
+    P = T;
+  } else {
+    // Has questions: weighted combination of timing and question performance
+    P = 0.70 * T + 0.30 * questionScorePercent;
+  }
+
+  // Round to 2 decimal places
+  return Math.round(P * 100) / 100;
 }
 
 function assignmentNotFound() {
@@ -51,13 +124,6 @@ function assignmentNotFound() {
     "ASSIGNMENT_NOT_FOUND",
     "The requested assignment was not found.",
   );
-}
-
-function activePathLinkFilter() {
-  return {
-    learning_path_course_id: { not: null },
-    learning_path_course_removed_at: null,
-  } satisfies Prisma.UserCourseAssignmentWhereInput;
 }
 
 type Schedule = { startDate: string; durationDays: number; dueDate: string };
@@ -103,6 +169,10 @@ const adminSelect = {
   status: true,
   started_at: true,
   completed_at: true,
+  video_ended_at: true,
+  performance_rate: true,
+  skipping: true,
+  hidden: true,
   learning_path_course_id: true,
   learning_path_course_removed_at: true,
   user: {
@@ -156,6 +226,8 @@ function toAdminDto(record: AdminAssignmentRecord) {
     status: record.status,
     startedAt: record.started_at,
     completedAt: record.completed_at,
+    videoEndedAt: record.video_ended_at,
+    completedLate: isLateCompletion(record.status, record.completed_at, record.due_date),
     overdue: isOpenStatus(record.status) && isOverdue(record.due_date),
     learningPath:
       hasActivePathLink && pathLink
@@ -166,6 +238,9 @@ function toAdminDto(record: AdminAssignmentRecord) {
           }
         : null,
     pathLinkRemovedAt: record.learning_path_course_removed_at,
+    performanceRate: record.performance_rate,
+    skipping: record.skipping,
+    hidden: record.hidden,
   };
 }
 
@@ -179,6 +254,10 @@ const studentSelect = {
   status: true,
   started_at: true,
   completed_at: true,
+  video_ended_at: true,
+  performance_rate: true,
+  skipping: true,
+  hidden: true,
   course: {
     select: {
       id: true,
@@ -216,7 +295,12 @@ function toStudentDto(record: StudentAssignmentRecord) {
     status: record.status,
     startedAt: record.started_at,
     completedAt: record.completed_at,
+    videoEndedAt: record.video_ended_at,
+    completedLate: isLateCompletion(record.status, record.completed_at, record.due_date),
     overdue: isOpenStatus(record.status) && isOverdue(record.due_date),
+    performanceRate: record.performance_rate,
+    skipping: record.skipping,
+    hidden: record.hidden,
   };
 }
 
@@ -386,10 +470,19 @@ async function loadOwnAssignment(userId: string, id: string) {
 export async function createAssignment(input: AssignmentCreateInput) {
   const user = await prisma.user.findUnique({
     where: { id: input.userId },
-    select: { id: true },
+    select: { id: true, name: true, role: true, status: true },
   });
   if (!user) {
     throw new AppError(400, "USER_NOT_FOUND", `Unknown user id: ${input.userId}.`);
+  }
+
+  // Coursework only makes sense for a learner who can sign in.
+  if (!LEARNER_PRISMA_ROLES.includes(user.role) || user.status !== "ACTIVE") {
+    throw new AppError(
+      400,
+      "USER_NOT_ASSIGNABLE",
+      `${user.name} is not an active student or manager (${user.role}, ${user.status}).`,
+    );
   }
 
   const course = await prisma.course.findUnique({
@@ -408,43 +501,40 @@ export async function createAssignment(input: AssignmentCreateInput) {
   );
 
   const assignment = await prisma.$transaction(async (tx) => {
-    const activePathLink = await tx.userCourseAssignment.findFirst({
-      where: {
-        user_id: input.userId,
-        course_id: input.courseId,
-        ...activePathLinkFilter(),
-      },
+    // One row per (user, course), so any existing assignment blocks this one
+    // whatever its status: hide, remove or redo the current row rather than
+    // stacking a second copy of the same course.
+    const existing = await tx.userCourseAssignment.findFirst({
+      where: { user_id: input.userId, course_id: input.courseId },
       select: {
+        status: true,
+        hidden: true,
+        learning_path_course_id: true,
+        learning_path_course_removed_at: true,
         userLearningPath: {
           select: { learningPath: { select: { id: true, name: true } } },
         },
       },
     });
 
-    if (activePathLink) {
-      const pathName =
-        activePathLink.userLearningPath?.learningPath.name ?? "a learning path";
+    if (existing) {
+      if (
+        existing.learning_path_course_id !== null &&
+        existing.learning_path_course_removed_at === null
+      ) {
+        const pathName =
+          existing.userLearningPath?.learningPath.name ?? "a learning path";
+        throw new AppError(
+          409,
+          "COURSE_IN_LEARNING_PATH",
+          `This course is already assigned through the learning path "${pathName}". Assign the learning path instead of a direct assignment.`,
+        );
+      }
+
       throw new AppError(
         409,
-        "COURSE_IN_LEARNING_PATH",
-        `This course is already assigned through the learning path "${pathName}". Assign the learning path instead of a direct assignment.`,
-      );
-    }
-
-    const openAssignment = await tx.userCourseAssignment.findFirst({
-      where: {
-        user_id: input.userId,
-        course_id: input.courseId,
-        status: { in: [...OPEN_STATUSES] },
-      },
-      select: { id: true, status: true },
-    });
-
-    if (openAssignment) {
-      throw new AppError(
-        409,
-        "ASSIGNMENT_ALREADY_OPEN",
-        `This student already has an open (${openAssignment.status}) assignment for this course.`,
+        "ASSIGNMENT_ALREADY_EXISTS",
+        `This student already has an assignment for this course (status: ${existing.status}${existing.hidden ? ", hidden" : ""}).`,
       );
     }
 
@@ -457,10 +547,22 @@ export async function createAssignment(input: AssignmentCreateInput) {
         start_date: parseDateOnly(schedule.startDate),
         due_date: parseDateOnly(schedule.dueDate),
         status: "NOT_STARTED",
+        skipping: input.skipping ?? "NOT_ALLOWED",
       },
       select: adminSelect,
     });
   });
+
+  // Increment assigned courses count in learning stats
+  await incrementAssignedCourses(input.userId);
+
+  // Send push notification for course assigned
+  const dueDateStr = toDateOnly(assignment.due_date);
+  await sendPushNotification(
+    input.userId,
+    "كورس جديد اتضاف لك",
+    `تم إضافة كورس ${course.title} لك، وآخر موعد لتسليمه هو ${dueDateStr}.`,
+  );
 
   return toAdminDto(assignment);
 }
@@ -526,7 +628,7 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
 
   const students = await prisma.user.findMany({
     where: {
-      role: "STUDENT",
+      role: { in: [...LEARNER_PRISMA_ROLES] },
       status: "ACTIVE",
       ...(input.gender ? { gender: input.gender } : {}),
       ...(jobs.length > 0 ? { jobId: { in: jobs.map((job) => job.id) } } : {}),
@@ -558,6 +660,7 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
           learning_path_id: true,
           learning_path_course_id: true,
           learning_path_course_removed_at: true,
+          hidden: true,
         },
       });
 
@@ -584,7 +687,7 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
         (a, b) => ROW_PRIORITY[a.status] - ROW_PRIORITY[b.status],
       )[0];
 
-      if (kept && kept.status !== "CANCELLED") {
+      if (kept && !kept.hidden) {
         return { outcome: "UNCHANGED" as const, dueDate: toDateOnly(kept.due_date) };
       }
 
@@ -632,6 +735,15 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
 
     summary[SUMMARY_KEY_BY_OUTCOME[outcome.outcome]] += 1;
     users.push({ userId: student.id, name: student.name, ...outcome });
+
+    // Send push notification for course assigned (only for ASSIGNED or REVIVED)
+    if (outcome.outcome === "ASSIGNED" || outcome.outcome === "REVIVED") {
+      await sendPushNotification(
+        student.id,
+        "كورس جديد اتضاف لك",
+        `تم إضافة كورس ${course.title} لك، وآخر موعد لتسليمه هو ${outcome.dueDate}.`,
+      );
+    }
   }
 
   return {
@@ -709,6 +821,7 @@ export async function updateAssignment(id: string, patch: AssignmentUpdateInput)
       start_date: true,
       due_date: true,
       started_at: true,
+      course_id: true,
     },
   });
   if (!current) throw assignmentNotFound();
@@ -740,6 +853,14 @@ export async function updateAssignment(id: string, patch: AssignmentUpdateInput)
     data.due_date = parseDateOnly(schedule.dueDate);
   }
 
+  if (patch.skipping !== undefined) {
+    data.skipping = patch.skipping;
+  }
+
+  if (patch.hidden !== undefined) {
+    data.hidden = patch.hidden;
+  }
+
   if (patch.status !== undefined && patch.status !== current.status) {
     const allowed = ALLOWED_TRANSITIONS[current.status];
     if (!allowed.includes(patch.status)) {
@@ -756,7 +877,30 @@ export async function updateAssignment(id: string, patch: AssignmentUpdateInput)
 
     data.status = patch.status;
     if (patch.status === "IN_PROGRESS") {
-      data.started_at = current.started_at ?? new Date();
+      // Redo: completely reset the assignment for a fresh start
+      const course = await prisma.course.findUnique({
+        where: { id: current.course_id },
+        select: { default_duration_days: true },
+      });
+      const durationDays = course?.default_duration_days ?? current.duration_days;
+      const schedule = scheduleFromInput(
+        undefined, // Use today as start date
+        durationDays,
+        undefined,
+        durationDays,
+      );
+
+      // The reset starts a fresh run, and the rate formula needs a start stamp:
+      // leaving it null would drop the re-completed course out of the stats.
+      data.started_at = new Date();
+      data.completed_at = null;
+      data.performance_rate = null;
+      data.video_ended_at = null;
+      data.hidden = false;
+      data.skipping = "NOT_ALLOWED";
+      data.start_date = parseDateOnly(schedule.startDate);
+      data.due_date = parseDateOnly(schedule.dueDate);
+      data.duration_days = schedule.durationDays;
     } else if (patch.status === "COMPLETED") {
       data.completed_at = new Date();
     } else if (patch.status === "NOT_STARTED") {
@@ -770,6 +914,94 @@ export async function updateAssignment(id: string, patch: AssignmentUpdateInput)
   return getAssignmentById(id);
 }
 
+/**
+ * Remove is a hard delete: the assignment row goes, and with it everything this
+ * learner ever produced for that course — timed answers, the submission (its
+ * attachments and review cascade in the database), the performance log — and the
+ * aggregate counters are rebuilt from the rows that remain. Hide is the soft
+ * alternative and keeps the history untouched.
+ */
+export async function removeAssignment(id: string) {
+  const assignment = await prisma.userCourseAssignment.findUnique({
+    where: { id },
+    select: {
+      id: true,
+      user_id: true,
+      course_id: true,
+      status: true,
+      course: { select: { title: true } },
+      user: { select: { name: true } },
+    },
+  });
+  if (!assignment) throw assignmentNotFound();
+
+  const removed = await prisma.$transaction(async (tx) => {
+    const questionIds = (
+      await tx.courseQuestion.findMany({
+        where: { courseId: assignment.course_id },
+        select: { id: true },
+      })
+    ).map((question) => question.id);
+
+    // Read the attachment paths before the cascade: once the submission rows go,
+    // nothing is left to tell us which files on disk belonged to them.
+    const submissionIds = (
+      await tx.courseSubmission.findMany({
+        where: { userId: assignment.user_id, courseId: assignment.course_id },
+        select: { id: true },
+      })
+    ).map((submission) => submission.id);
+
+    const attachmentPaths =
+      submissionIds.length > 0
+        ? (
+            await tx.courseSubmissionAttachment.findMany({
+              where: { submissionId: { in: submissionIds } },
+              select: { filePath: true },
+            })
+          ).map((attachment) => attachment.filePath)
+        : [];
+
+    const answers =
+      questionIds.length > 0
+        ? await tx.questionSubmission.deleteMany({
+            where: { userId: assignment.user_id, questionId: { in: questionIds } },
+          })
+        : { count: 0 };
+
+    const submissions = await tx.courseSubmission.deleteMany({
+      where: { userId: assignment.user_id, courseId: assignment.course_id },
+    });
+
+    const logs = await tx.userCoursePerformanceLog.deleteMany({
+      where: { userId: assignment.user_id, courseId: assignment.course_id },
+    });
+
+    await tx.userCourseAssignment.delete({ where: { id } });
+
+    await recomputeUserAggregateStats(tx, assignment.user_id);
+
+    return {
+      result: {
+        assignmentId: id,
+        userId: assignment.user_id,
+        userName: assignment.user.name,
+        courseId: assignment.course_id,
+        courseTitle: assignment.course.title,
+        status: assignment.status,
+        submissions: submissions.count,
+        questionAnswers: answers.count,
+        performanceLogs: logs.count,
+      },
+      attachmentPaths,
+    };
+  });
+
+  await removeStoredFiles(removed.attachmentPaths);
+
+  return removed.result;
+}
+
 // ---------------------------------------------------------------------------
 // Student endpoints
 // ---------------------------------------------------------------------------
@@ -778,7 +1010,7 @@ export async function listMyAssignments(
   userId: string,
   filter: MyAssignmentFilterQuery,
 ) {
-  const where: Prisma.UserCourseAssignmentWhereInput = { user_id: userId };
+  const where: Prisma.UserCourseAssignmentWhereInput = { user_id: userId, hidden: false };
   if (filter.status) where.status = filter.status;
 
   const [total, assignments] = await Promise.all([
@@ -821,6 +1053,15 @@ export async function startMyAssignment(userId: string, id: string) {
   const assignment = await loadOwnAssignment(userId, id);
 
   if (assignment.status === "IN_PROGRESS") {
+    // Redo resets the row to IN_PROGRESS, and rows redone before that stamp
+    // existed are left with a null start. Backfill it so the course can still
+    // be scored instead of finishing with a null performance rate.
+    if (!assignment.started_at) {
+      await prisma.userCourseAssignment.update({
+        where: { id },
+        data: { started_at: new Date() },
+      });
+    }
     return getMyAssignmentDetail(userId, id);
   }
 
@@ -846,6 +1087,163 @@ export async function startMyAssignment(userId: string, id: string) {
   });
 
   return getMyAssignmentDetail(userId, id);
+}
+
+/** Stores the first end-of-video report only, so a replay cannot move or erase the stamp. */
+export async function markMyAssignmentVideoEnded(userId: string, id: string) {
+  const assignment = await loadOwnAssignment(userId, id);
+
+  if (assignment.video_ended_at) {
+    return { videoEndedAt: assignment.video_ended_at };
+  }
+
+  if (assignment.status !== "IN_PROGRESS") {
+    return { videoEndedAt: null };
+  }
+
+  const updated = await prisma.userCourseAssignment.update({
+    where: { id },
+    data: { video_ended_at: new Date() },
+    select: { video_ended_at: true },
+  });
+
+  return { videoEndedAt: updated.video_ended_at };
+}
+
+async function evaluateCompletion(userId: string, assignment: StudentAssignmentRecord) {
+  const questions = await prisma.courseQuestion.findMany({
+    where: { courseId: assignment.course_id, isActive: true },
+    select: { id: true },
+  });
+
+  const answers =
+    questions.length === 0
+      ? []
+      : await prisma.questionSubmission.findMany({
+          where: { userId, questionId: { in: questions.map((question) => question.id) } },
+          select: { score: true },
+        });
+
+  const submission = await prisma.courseSubmission.findUnique({
+    where: { userId_courseId: { userId, courseId: assignment.course_id } },
+    select: {
+      id: true,
+      attachments: { where: { type: "IMAGE" }, select: { id: true } },
+    },
+  });
+
+  // Wrong and unanswered questions count as 0, so the average divides by every active question.
+  const scorePercent =
+    questions.length === 0
+      ? null
+      : answers.reduce((total, answer) => total + (answer.score ?? 0), 0) / questions.length;
+
+  const checks = {
+    videoFinished: assignment.video_ended_at !== null,
+    submissionRecorded: submission !== null,
+    imageUploaded: (submission?.attachments.length ?? 0) > 0,
+  };
+
+  const missing: string[] = [];
+  if (!checks.videoFinished) missing.push("Watch the lesson video to its end first.");
+  if (!checks.submissionRecorded) missing.push("Submit your course work before finishing.");
+  if (!checks.imageUploaded) missing.push("Your submission needs at least one image file.");
+
+  return { completed: missing.length === 0, scorePercent, checks, missing };
+}
+
+/** The student asks to finish; only this server-side evaluation can mark a course COMPLETED. */
+export async function finishMyAssignment(userId: string, id: string) {
+  const assignment = await loadOwnAssignment(userId, id);
+
+  if (assignment.status === "COMPLETED") {
+    return { assignment: await getMyAssignmentDetail(userId, id), evaluation: null };
+  }
+
+  if (assignment.status !== "IN_PROGRESS") {
+    throw new AppError(
+      409,
+      "ASSIGNMENT_NOT_IN_PROGRESS",
+      `A course can only be finished while the assignment is IN_PROGRESS (current status: ${assignment.status}).`,
+    );
+  }
+
+  const evaluation = await evaluateCompletion(userId, assignment);
+
+  if (evaluation.completed) {
+    const completedAt = new Date();
+
+    // First, set the assignment to COMPLETED with completed_at timestamp
+    await prisma.userCourseAssignment.update({
+      where: { id },
+      data: { status: "COMPLETED", completed_at: completedAt },
+    });
+
+    // Now reload the assignment to get the updated completed_at
+    const updatedAssignment = await loadOwnAssignment(userId, id);
+
+    // Calculate performance rate with all fields populated
+    const performanceRate = calculatePerformanceRate({
+      startDate: updatedAssignment.start_date,
+      dueDate: updatedAssignment.due_date,
+      startedAt: updatedAssignment.started_at,
+      completedAt: updatedAssignment.completed_at,
+      questionScorePercent: evaluation.scorePercent,
+    });
+
+    // Save the calculated performance rate
+    if (performanceRate !== null) {
+      await prisma.userCourseAssignment.update({
+        where: { id },
+        data: { performance_rate: performanceRate },
+      });
+    }
+
+    // Get actual question counts for stats
+    const questions = await prisma.courseQuestion.findMany({
+      where: { courseId: assignment.course_id, isActive: true },
+      select: { id: true },
+    });
+
+    const answers =
+      questions.length === 0
+        ? []
+        : await prisma.questionSubmission.findMany({
+            where: { userId, questionId: { in: questions.map((q) => q.id) } },
+            select: { isCorrect: true, timeToAnswer: true },
+          });
+
+    const questionsCorrect = answers.filter((a) => a.isCorrect).length;
+    const questionsWrong = answers.filter((a) => !a.isCorrect).length;
+    const totalTimeToAnswer = answers.reduce(
+      (sum, a) => sum + (a.timeToAnswer ?? 0),
+      0,
+    );
+
+    // Record in learning stats and performance log
+    await recordCourseCompletion({
+      userId,
+      courseId: assignment.course_id,
+      assignmentId: id,
+      performanceRate,
+      questionsCorrect,
+      questionsWrong,
+      questionsTotal: questions.length,
+      timeToAnswerSeconds: totalTimeToAnswer || null,
+      completedAt,
+      completedLate: isLateCompletion(
+        updatedAssignment.status,
+        updatedAssignment.completed_at,
+        updatedAssignment.due_date,
+      ),
+      startDate: updatedAssignment.start_date,
+      videoDurationMinutes: assignment.course.Video_duration
+        ? Math.round(assignment.course.Video_duration / 60)
+        : null,
+    });
+  }
+
+  return { assignment: await getMyAssignmentDetail(userId, id), evaluation };
 }
 
 export async function listMyAssignmentQuestions(
@@ -1079,4 +1477,11 @@ export async function getMyDashboard(userId: string) {
   }
 
   return { summary, paths: [...buckets.values()] };
+}
+
+/** Returns whether the student is allowed to skip forward/backward in the video. */
+export async function getAssignmentSkippingPolicy(userId: string, id: string) {
+  const assignment = await loadOwnAssignment(userId, id);
+
+  return { skipping: assignment.skipping };
 }

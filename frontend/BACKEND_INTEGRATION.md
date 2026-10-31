@@ -27,6 +27,16 @@ lives in the backend repository at `docs/API.md`.
   selected student) and `GET /learning-paths/:id` + `PUT /learning-paths/:id/courses`
   per selected path. The user picker reads `GET /students?status=ACTIVE` and the
   path picker reads `GET /learning-paths`.
+- Submission review (the shared ReviewDialog, from the submissions page and from
+  an Analytics row): `GET /submissions` for the queue, `GET /submissions/:id` for
+  the detail, `POST /submissions/:id/review` for the grade and note,
+  `POST /submissions/:id/redo` to send the whole assignment back. Attachment
+  bytes come from `GET /submissions/:id/attachments/:attachmentId/preview`,
+  which the client `fetch`es with the Bearer header and hands to the player as a
+  blob URL — an `<img>`/`<audio>` `src` cannot authenticate, and the upload
+  directory is not served statically anyway.
+- Student submission work: `POST /me/assignments/:id/submissions` and
+  `DELETE /me/assignments/:id/submissions/attachments/:attachmentId`.
 
 ## Limits enforced by the API
 
@@ -40,16 +50,36 @@ lives in the backend repository at `docs/API.md`.
   `409 DUPLICATE_RESOURCE`, which the modal shows under the title field and
   keeps the rest of the form), description ≤ 2000, `videoUrl`/`thumbnailUrl`
   ≤ 500 and http(s), `videoDuration` 0–86400 seconds, `defaultDurationDays` 1–365.
-- Assignments are one-per-student, so the modal caps a creation at 50 students
-  and counts `409 ASSIGNMENT_ALREADY_OPEN` separately instead of failing.
+- Assignments are one row per student and course (enforced by the database), so
+  the modal caps a creation at 50 students and counts
+  `409 ASSIGNMENT_ALREADY_EXISTS` separately instead of failing.
+- On the course details dialog, **Hide** is `PATCH /assignments/:id` with
+  `{ hidden: true|false }` — reversible, and the learner's dates, status, grade,
+  submission and answers all stay. **Remove** is `DELETE /assignments/:id`,
+  available at any status, and deletes the assignment together with their
+  submission, answers and performance log for that course; the dialog's
+  confirmation says so, and for a `COMPLETED` row it warns that the grade goes
+  and the overall score drops. The row leaves the list on Remove and only
+  changes appearance on Hide.
 - `PUT /learning-paths/:id/courses` **replaces** the whole listing (max 50
   courses). The modal therefore reads the path first and resends its existing
   courses with the new one appended — never a bare single-course body.
+- Submissions are uploaded as `multipart/form-data` (`images` up to 10 files per
+  request, `voice` one, optional `voiceDurationSeconds` text part) and **all
+  files of one
+  submission share a 5 MB budget** — stored bytes included, because uploads are
+  additive. `StudentAssignment` therefore tracks used/left against 5 MB and
+  refuses a pick that would not fit before sending, rather than letting the API
+  answer `413 ATTACHMENT_TOO_LARGE` after the upload. The server also ignores the
+  browser's MIME type and reads each file's leading bytes, so anything that is
+  not JPEG/PNG/WebP/HEIC/AVIF or WebM/Ogg/M4A — SVG included — comes back as
+  `400 INVALID_ATTACHMENT_CONTENT`.
 
-## Not yet used (pages pending)
+## Not covered by the UI yet
 
-- Course update / delete, learning-path management, submissions review,
-  student `/me` flow.
+- `GET /me/submissions/attachments/:attachmentId/preview` exists so a student can
+  re-open a file they submitted, but the student page still only lists each
+  attachment's name and size with a Remove action — no playback or image view.
 
 Note: `GET /courses` has no sort parameter, so the column headings on the
 courses page reorder only the loaded page.

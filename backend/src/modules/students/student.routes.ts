@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Request } from "express";
 
 import { authenticate } from "../../middleware/auth";
 import { sequence } from "../../middleware/compose";
@@ -8,11 +8,13 @@ import {
   promoteStudentSchema,
   studentFilterSchema,
   studentIdParamSchema,
+  studentRoleSchema,
   updateEmailSchema,
   adminResetPasswordSchema,
   type PromoteStudentInput,
   type StudentFilterQuery,
   type StudentIdParam,
+  type StudentRoleInput,
   type UpdateEmailInput,
   type AdminResetPasswordInput,
 } from "./student.schemas";
@@ -22,6 +24,7 @@ import {
   activateStudent,
   promoteStudent,
   deleteStudent,
+  setStudentRole,
   updateStudentEmail,
   adminResetPassword,
 } from "./student.service";
@@ -29,15 +32,24 @@ import {
 export const studentRouter = Router();
 
 const adminOnly = sequence(authenticate, requireRole("ADMIN"));
+// A MANAGER reads the roster but only for their own branch, which the service
+// forces; every write below stays administrator-only.
+const adminAndManager = sequence(authenticate, requireRole("ADMIN", "MANAGER"));
+
+/** The viewer identity `authenticate` resolved; `requireRole` guarantees it. */
+function viewer(req: Request) {
+  return { role: req.user!.role, branchId: req.user!.branchId };
+}
 
 // GET /api/v1/students?search=&branchId=&jobId=&gender=&status=&page=&pageSize=
 studentRouter.get(
   "/",
-  adminOnly,
+  adminAndManager,
   validate({ query: studentFilterSchema }),
   async (req, res) => {
     const result = await listStudents(
       readValidated<StudentFilterQuery>(req, "query"),
+      viewer(req),
     );
     return res.status(200).json(result);
   },
@@ -46,11 +58,11 @@ studentRouter.get(
 // GET /api/v1/students/:id — profile plus learning paths and stats.
 studentRouter.get(
   "/:id",
-  adminOnly,
+  adminAndManager,
   validate({ params: studentIdParamSchema }),
   async (req, res) => {
     const { id } = readValidated<StudentIdParam>(req, "params");
-    const student = await getStudentById(id);
+    const student = await getStudentById(id, viewer(req));
     return res.status(200).json({ student });
   },
 );
@@ -64,6 +76,19 @@ studentRouter.post(
     const { id } = readValidated<StudentIdParam>(req, "params");
     const input = readValidated<PromoteStudentInput>(req, "body");
     const user = await promoteStudent(id, input);
+    return res.status(200).json({ user });
+  },
+);
+
+// PATCH /api/v1/students/:id/role — switch a learner between STUDENT and MANAGER.
+studentRouter.patch(
+  "/:id/role",
+  adminOnly,
+  validate({ params: studentIdParamSchema, body: studentRoleSchema }),
+  async (req, res) => {
+    const { id } = readValidated<StudentIdParam>(req, "params");
+    const { role } = readValidated<StudentRoleInput>(req, "body");
+    const user = await setStudentRole(id, role);
     return res.status(200).json({ user });
   },
 );

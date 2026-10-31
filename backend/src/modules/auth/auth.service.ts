@@ -181,13 +181,15 @@ export async function forgotPassword(input: unknown) {
   try {
     await sendEmail({
       to: user.email,
-      subject: "Reset your password",
-      text: `Hello ${user.name},\n\nUse this link to reset your password within 30 minutes:\n${resetUrl}\n\nIf you did not request a password reset, ignore this email.`,
+      subject: "إعادة تعيين كلمة المرور",
+      text: `مرحبًا ${user.name}،\n\nاستخدم هذا الرابط لإعادة تعيين كلمة المرور خلال 30 دقيقة:\n${resetUrl}\n\nإذا لم تطلب إعادة تعيين كلمة المرور، يمكنك تجاهل هذه الرسالة.`,
       html: `
-        <p>Hello ${safeName},</p>
-        <p>Use the link below to reset your password within 30 minutes.</p>
-        <p><a href="${safeUrl}">Reset password</a></p>
-        <p>If you did not request a password reset, you can ignore this email.</p>
+        <div dir="rtl" lang="ar">
+          <p>مرحبًا ${safeName}،</p>
+          <p>استخدم الرابط أدناه لإعادة تعيين كلمة المرور خلال 30 دقيقة.</p>
+          <p><a href="${safeUrl}">إعادة تعيين كلمة المرور</a></p>
+          <p>إذا لم تطلب إعادة تعيين كلمة المرور، يمكنك تجاهل هذه الرسالة.</p>
+        </div>
       `,
     });
   } catch (error) {

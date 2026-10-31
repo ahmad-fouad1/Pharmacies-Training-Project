@@ -29,6 +29,13 @@ export type StudentIdParam = z.infer<typeof studentIdParamSchema>;
 export const promoteStudentSchema = z.object({ email: emailField });
 export type PromoteStudentInput = z.infer<typeof promoteStudentSchema>;
 
+// Administrators are not handled here: they are appointed by promoteStudentSchema
+// and this schema cannot demote one by accident.
+export const studentRoleSchema = z.object({
+  role: z.enum(["STUDENT", "MANAGER"]),
+});
+export type StudentRoleInput = z.infer<typeof studentRoleSchema>;
+
 export const updateEmailSchema = z.object({ email: emailField });
 export type UpdateEmailInput = z.infer<typeof updateEmailSchema>;
 

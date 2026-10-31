@@ -1,4 +1,4 @@
-export type Role = 'ADMIN' | 'STUDENT';
+export type Role = 'ADMIN' | 'STUDENT' | 'MANAGER';
 export type UserStatus = 'ACTIVE' | 'INACTIVE' | 'SUSPENDED';
 export type Gender = 'MALE' | 'FEMALE';
 export type CourseStatus = 'DRAFT' | 'PUBLISHED' | 'ARCHIVED';
@@ -138,7 +138,6 @@ export interface PathAssignSummary {
   unchangedUsers: number;
   scheduledCourses: number;
   linkedCourses: number;
-  revivedCourses: number;
   alreadyInPathCourses: number;
   conflicts: number;
 }
@@ -201,9 +200,14 @@ export interface AdminAssignment {
   status: AssignmentStatus;
   startedAt: string | null;
   completedAt: string | null;
+  videoEndedAt: string | null;
+  completedLate: boolean;
   overdue: boolean;
   learningPath: { id: string; name: string; courseOrder: number | null } | null;
   pathLinkRemovedAt: string | null;
+  performanceRate: number | null;
+  skipping: SkippingPolicy;
+  hidden: boolean;
 }
 
 export interface RegisterInput {
@@ -229,6 +233,8 @@ export interface StudentListItem {
   email: string | null;
   gender: Gender;
   status: UserStatus;
+  /** MANAGER learners appear in the same roster as students. */
+  role: Role;
   createdAt: string;
   branch: { id: string; name: string };
   job: { id: string; name: string };
@@ -263,11 +269,9 @@ export interface AccountRequestItem {
 
 /* ---- Student portal (/me) ---------------------------------------------- */
 
-export type AssignmentStatus =
-  | 'NOT_STARTED'
-  | 'IN_PROGRESS'
-  | 'COMPLETED'
-  | 'CANCELLED';
+export type AssignmentStatus = 'NOT_STARTED' | 'IN_PROGRESS' | 'COMPLETED';
+
+export type SkippingPolicy = 'ALLOWED' | 'NOT_ALLOWED';
 
 export type SubmissionReviewStatus = 'NOT_REVIEWED' | 'REVIEWED';
 export type SubmissionAttachmentType = 'IMAGE' | 'VOICE';
@@ -309,8 +313,25 @@ export interface StudentAssignment {
   status: AssignmentStatus;
   startedAt: string | null;
   completedAt: string | null;
+  videoEndedAt: string | null;
+  completedLate: boolean;
   overdue: boolean;
   progress?: CourseProgress;
+  performanceRate: number | null;
+  skipping: SkippingPolicy;
+  hidden: boolean;
+}
+
+/** Why the server accepted or refused a manual finish, in the student's own terms. */
+export interface CompletionEvaluation {
+  completed: boolean;
+  scorePercent: number | null;
+  checks: {
+    videoFinished: boolean;
+    submissionRecorded: boolean;
+    imageUploaded: boolean;
+  };
+  missing: string[];
 }
 
 export interface SubmissionAttachment {
@@ -403,13 +424,13 @@ export interface SubmissionRecord {
   review: SubmissionReviewRecord | null;
 }
 
-/** One file in the full-replace submission body. */
+/** One file in the additive submission upload, sent as multipart/form-data. */
 export interface SubmissionAttachmentInput {
   type: 'IMAGE' | 'VOICE';
+  fileName: string;
   mimeType: string;
-  fileName?: string;
   durationSeconds?: number;
-  dataBase64: string;
+  file: Blob;
 }
 
 /* ---- Admin: submissions ------------------------------------------------ */
@@ -435,4 +456,115 @@ export interface SubmissionDetail extends SubmissionRecord {
 export interface SubmissionReviewInput {
   grade: number;
   textReview: string | null;
+}
+
+/* ---- Admin: analytics -------------------------------------------------- */
+
+/** One ranked row of `GET /analytics/overview`. Tied scores share a rank, and an
+ * admin's ranks stay portfolio-wide even when the page is filtered to one branch. */
+export interface LeaderboardEntry {
+  /** Competition rank: portfolio-wide for an admin, branch-only for a manager. */
+  rank: number;
+  totalRanked: number;
+  branchRank: number;
+  branchTotal: number;
+  userId: string;
+  name: string;
+  branchId: string;
+  branchName: string;
+  score: number;
+  coursesCompleted: number;
+  totalCoursesAssigned: number;
+  completionRate: number;
+}
+
+export type AttentionKind = 'OVERDUE' | 'LATE';
+
+/** One course an admin should look at: open past its due day, or finished late. */
+export interface AttentionRow {
+  assignmentId: string;
+  userId: string;
+  name: string;
+  phone: string;
+  branchName: string;
+  courseId: string;
+  courseTitle: string;
+  kind: AttentionKind;
+  dueDate: string;
+  completedAt: string | null;
+}
+
+/** A completed course whose performance rate fell below the threshold. */
+export interface LowPerformer {
+  assignmentId: string;
+  /** Matched on (userId, courseId) since submissions are not linked to an
+   * assignment; review and redo both need it. */
+  submissionId: string | null;
+  userId: string;
+  name: string;
+  branchName: string;
+  courseId: string;
+  courseTitle: string;
+  performanceRate: number;
+  dueDate: string;
+  completedAt: string | null;
+}
+
+/** Branch average over learners with at least one completion; null when none. */
+export interface BranchComparison {
+  branchId: string;
+  branchName: string;
+  learnerCount: number;
+  averageScore: number | null;
+}
+
+export interface AnalyticsOverview {
+  leaderboard: LeaderboardEntry[];
+  attention: {
+    lateOrOverdue: AttentionRow[];
+    lowPerformers: LowPerformer[];
+  };
+  branches: BranchComparison[];
+  lowThreshold: number;
+  branchId: string | null;
+  /** True for a branch manager: every list is their own branch and `rank` in a
+   * leaderboard row is that learner's branch rank, not a portfolio-wide one. */
+  branchScoped: boolean;
+}
+
+/* ---- Learner statistics profile ---------------------------------------- */
+
+/** `GET /me/stats` and the stats half of `GET /users/:id/profile`. */
+export interface LearningStats {
+  /** Null for a learner who has never triggered a stats write. */
+  id: string | null;
+  userId: string;
+  totalCoursesAssigned: number;
+  coursesCompleted: number;
+  coursesCompletedOnTime: number;
+  coursesCompletedLate: number;
+  totalLearningMinutes: number;
+  totalCompletionDays: number;
+  totalQuestionsAnswered: number;
+  totalQuestionsCorrect: number;
+  totalQuestionsWrong: number;
+  totalTimeToAnswerSeconds: number;
+  totalPerformancePoints: number | null;
+  lastActivityAt: string | null;
+  updatedAt: string;
+  successRate: number;
+  averageTimeToAnswer: number;
+  averageCompletionDays: number;
+  score: number;
+  overallRank: number;
+  totalRankedUsers: number;
+  branchRank: number;
+  branchTotalUsers: number;
+}
+
+/** `GET /users/:id/profile` — the /me/profile page for someone else. */
+export interface LearnerProfile {
+  user: StudentListItem & { branchId: string };
+  dashboard: StudentDashboard;
+  stats: LearningStats;
 }

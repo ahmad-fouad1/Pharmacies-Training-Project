@@ -18,24 +18,43 @@ interface NavItem {
 }
 
 const ADMIN_NAV: NavItem[] = [
-  { to: '/dashboard', label: 'Dashboard', icon: 'dashboard', end: true },
-  { to: '/courses', label: 'Courses', icon: 'book', chevron: true },
-  { to: '/learning-paths', label: 'Learning paths', icon: 'path', chevron: true },
-  { to: '/submissions', label: 'Review submissions', icon: 'review', badge: 'submissions' },
-  { to: '/users', label: 'Users & requests', icon: 'users', badge: 'requests', badgeGreen: true },
+  { to: '/dashboard', label: 'لوحة التحكم', icon: 'dashboard', end: true },
+  { to: '/courses', label: 'الكورسات', icon: 'book', chevron: true },
+  { to: '/learning-paths', label: 'المسارات التعليمية', icon: 'path', chevron: true },
+  { to: '/submissions', label: 'مراجعة التسليمات', icon: 'review', badge: 'submissions' },
+  { to: '/users', label: 'المستخدمون والطلبات', icon: 'users', badge: 'requests', badgeGreen: true },
+  { to: '/analytics', label: 'الإحصائيات', icon: 'activity' },
 ];
 
 const STUDENT_NAV: NavItem[] = [
-  { to: '/me', label: 'My learning', icon: 'dashboard', end: true },
+  { to: '/me', label: 'تعلُّمي', icon: 'dashboard', end: true },
+  { to: '/me/profile', label: 'ملفي الشخصي', icon: 'user' },
+];
+
+/** A manager keeps the student portal and adds the two branch-scoped views. */
+const MANAGER_NAV: NavItem[] = [
+  { to: '/me', label: 'تعلُّمي', icon: 'dashboard', end: true },
+  { to: '/me/profile', label: 'ملفي الشخصي', icon: 'user' },
+  { to: '/analytics', label: 'إحصائيات الفرع', icon: 'activity' },
+  { to: '/users', label: 'فرعي', icon: 'users' },
 ];
 
 const PAGE_LABELS: Record<string, string> = {
-  '/dashboard': 'Overview',
-  '/courses': 'Courses',
-  '/learning-paths': 'Learning paths',
-  '/submissions': 'Review submissions',
-  '/users': 'Users & requests',
-  '/me': 'My learning',
+  '/dashboard': 'نظرة عامة',
+  '/courses': 'الكورسات',
+  '/learning-paths': 'المسارات التعليمية',
+  '/submissions': 'مراجعة التسليمات',
+  '/users': 'المستخدمون والطلبات',
+  '/analytics': 'الإحصائيات',
+  '/me': 'تعلُّمي',
+  '/me/profile': 'ملفي الشخصي',
+};
+
+/** The same two paths read differently from a manager's side. */
+const MANAGER_PAGE_LABELS: Record<string, string> = {
+  ...PAGE_LABELS,
+  '/users': 'فرعي',
+  '/analytics': 'إحصائيات الفرع',
 };
 
 function useAdminBadges(isAdmin: boolean) {
@@ -92,12 +111,16 @@ export function AppShell({ children }: { children: ReactNode }) {
   }, []);
 
   const isAdmin = user?.role === 'ADMIN';
-  const isStudent = user?.role === 'STUDENT';
+  const isManager = user?.role === 'MANAGER';
   const homePath = isAdmin ? '/dashboard' : '/me';
-  const currentLabel = PAGE_LABELS[location.pathname]
-    ?? (location.pathname.startsWith('/me/assignments/') ? 'Lesson'
-      : user?.role === 'STUDENT' ? 'My learning' : 'Overview');
-  const navItems = isAdmin ? ADMIN_NAV : isStudent ? STUDENT_NAV : [];
+  const pageLabels = isManager ? MANAGER_PAGE_LABELS : PAGE_LABELS;
+  const currentLabel = pageLabels[location.pathname]
+    ?? (location.pathname.startsWith('/me/assignments/') ? 'الدرس'
+      : location.pathname.startsWith('/users/') ? 'ملف المتدرّب'
+      : isAdmin ? 'نظرة عامة' : 'تعلُّمي');
+  const navItems = isAdmin ? ADMIN_NAV : isManager ? MANAGER_NAV : STUDENT_NAV;
+  const roleChip = isAdmin ? 'مدير النظام' : isManager ? 'مدير الفرع' : 'متدرّب';
+  const workspaceLabel = isAdmin ? 'مساحة عمل مدير النظام' : isManager ? 'مساحة عمل الفرع' : 'مساحة المتدرّب';
 
   const signOut = () => {
     setProfileOpen(false);
@@ -107,16 +130,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-shell">
-      <aside className={`sidebar${menuOpen ? ' is-open' : ''}`} aria-label="Main navigation">
+      <aside className={`sidebar${menuOpen ? ' is-open' : ''}`} aria-label="التنقل الرئيسي">
         <div className="brand-block">
-          <NavLink className="brand-logo-link" to={homePath} aria-label="Pharmacy Learning Portal home">
-            <img className="brand-logo" src={logo} alt="صيدليات الأسرة pharmacy logo" />
+          <NavLink className="brand-logo-link" to={homePath} aria-label="الصفحة الرئيسية لبوابة التعلُّم">
+            <img className="brand-logo" src={logo} alt="شعار صيدليات الأسرة" />
           </NavLink>
-          <div className="brand-title">Pharmacy Learning Portal</div>
-          <div className="brand-subtitle">{isAdmin ? 'ADMIN WORKSPACE' : 'STUDENT PORTAL'}</div>
+          <div className="brand-title">بوابة التعلُّم — صيدليات الأسرة</div>
+          <div className="brand-subtitle">
+            {isAdmin ? 'مساحة عمل مدير النظام' : isManager ? 'مساحة عمل الفرع' : 'بوابة المتدرّب'}
+          </div>
         </div>
 
-        <nav className="primary-nav" aria-label="Primary">
+        <nav className="primary-nav" aria-label="التنقل الأساسي">
           {navItems.map((item) => (
             <NavLink
               key={item.to}
@@ -140,32 +165,32 @@ export function AppShell({ children }: { children: ReactNode }) {
         <div className="sidebar-promo">
           <div className="promo-eyebrow">
             <span className="promo-dot" />
-            {isAdmin ? 'LEARN · GROW · CARE' : 'YOUR LEARNING JOURNEY'}
+            {isAdmin ? 'نَتَعَلَّم · نَنْمُو · نَهْتَم' : 'رِحْلَتُكَ فِي التَّعَلُّم'}
           </div>
           <h2>
             {isAdmin ? (
               <>
-                Grow your skills.
+                طوّر مهاراتك.
                 <br />
-                Support better care.
+                ادعم رعاية أفضل.
               </>
             ) : (
               <>
-                Keep learning.
+                واصل التعلُّم.
                 <br />
-                Keep growing.
+                واصل النمو.
               </>
             )}
           </h2>
           <p>
             {isAdmin
-              ? 'Great learning creates healthier communities.'
-              : 'Every lesson brings you closer to better care for your patients.'}
+              ? 'التعلُّم العظيم يصنع مجتمعات أكثر صحة.'
+              : 'كل درس يقرّبك خطوة من رعاية أفضل لمرضاك.'}
           </p>
           <NavLink
             className="promo-link"
             to={isAdmin ? '/courses' : '/me'}
-            aria-label={isAdmin ? 'Explore courses' : 'Open my learning'}
+            aria-label={isAdmin ? 'استكشاف الكورسات' : 'فتح تعلُّمي'}
           >
             <Icon name="arrow" />
           </NavLink>
@@ -174,7 +199,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         <div className="sidebar-footer">
           <Icon name="shield" />
-          <span>{isAdmin ? 'Admin workspace' : 'Student workspace'}</span>
+          <span>{workspaceLabel}</span>
           <span className="footer-dot" />
         </div>
       </aside>
@@ -189,7 +214,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <button
             className="mobile-menu-button icon-button"
             type="button"
-            aria-label="Open navigation"
+            aria-label="فتح قائمة التنقل"
             aria-expanded={menuOpen}
             onClick={() => setMenuOpen((open) => !open)}
           >
@@ -197,21 +222,21 @@ export function AppShell({ children }: { children: ReactNode }) {
           </button>
           <div className="topbar-context">
             <span className="context-dot" />
-            <span>{user?.role === 'STUDENT' ? 'Student workspace' : 'Admin workspace'}</span>
+            <span>{workspaceLabel}</span>
             <span className="context-slash">/</span>
             <span className="context-current">{currentLabel}</span>
           </div>
           <button
             className="profile-button"
             type="button"
-            aria-label="Profile menu"
+            aria-label="قائمة الملف الشخصي"
             aria-expanded={profileOpen}
             onClick={() => setProfileOpen((open) => !open)}
           >
-            <span className="profile-avatar">{(user?.name ?? 'A').charAt(0).toUpperCase()}</span>
+            <span className="profile-avatar">{(user?.name ?? 'مستخدم').charAt(0)}</span>
             <span className="profile-copy">
-              <strong>{user?.name ?? 'User'}</strong>
-              <small>{user?.role === 'ADMIN' ? 'Administrator' : 'Student'}</small>
+              <strong dir="auto">{user?.name ?? 'مستخدم'}</strong>
+              <small>{roleChip}</small>
             </span>
             <span className="profile-chevron">⌄</span>
           </button>
@@ -219,9 +244,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             <>
               <div className="profile-backdrop" onClick={() => setProfileOpen(false)} />
               <div className="profile-menu">
-                <span className="profile-menu-name">Signed in as {user?.name ?? 'User'}</span>
+                <span className="profile-menu-name" dir="auto">تم تسجيل الدخول باسم {user?.name ?? 'مستخدم'}</span>
                 <button type="button" onClick={signOut}>
-                  Sign out
+                  تسجيل الخروج
                 </button>
               </div>
             </>

@@ -25,12 +25,16 @@ import {
 import {
   answerMyAssignmentQuestion,
   createAssignment,
+  finishMyAssignment,
   getAssignmentById,
+  getAssignmentSkippingPolicy,
   getMyAssignmentDetail,
   getMyDashboard,
   listAssignments,
   listMyAssignmentQuestions,
   listMyAssignments,
+  markMyAssignmentVideoEnded,
+  removeAssignment,
   startMyAssignment,
   updateAssignment,
 } from "./assignment.service";
@@ -93,6 +97,20 @@ assignmentRouter.patch(
   },
 );
 
+// DELETE /api/v1/assignments/:id — Remove: the assignment row and everything the
+// learner produced for that course are deleted. PATCH { hidden: true } is the
+// reversible alternative.
+assignmentRouter.delete(
+  "/:id",
+  adminOnly,
+  validate({ params: assignmentIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<AssignmentIdParam>(req, "params");
+    const removed = await removeAssignment(id);
+    return res.status(200).json({ removed });
+  },
+);
+
 // Student-facing endpoints live under their own router. The router-level guard
 // is safe because /api/v1/me is owned by this module alone.
 export const meRouter = Router();
@@ -131,6 +149,40 @@ meRouter.post(
     const { id } = readValidated<AssignmentIdParam>(req, "params");
     const assignment = await startMyAssignment(req.user!.id, id);
     return res.status(200).json({ assignment });
+  },
+);
+
+// POST /api/v1/me/assignments/:id/video-ended — the player's end-of-video report.
+meRouter.post(
+  "/assignments/:id/video-ended",
+  validate({ params: assignmentIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<AssignmentIdParam>(req, "params");
+    const result = await markMyAssignmentVideoEnded(req.user!.id, id);
+    return res.status(200).json(result);
+  },
+);
+
+// GET /api/v1/me/assignments/:id/skipping-policy — whether the student may seek in the video.
+meRouter.get(
+  "/assignments/:id/skipping-policy",
+  validate({ params: assignmentIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<AssignmentIdParam>(req, "params");
+    const result = await getAssignmentSkippingPolicy(req.user!.id, id);
+    return res.status(200).json(result);
+  },
+);
+
+// POST /api/v1/me/assignments/:id/complete — the student asks to finish; the server
+// applies the completion rules and only marks COMPLETED when all of them pass.
+meRouter.post(
+  "/assignments/:id/complete",
+  validate({ params: assignmentIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<AssignmentIdParam>(req, "params");
+    const result = await finishMyAssignment(req.user!.id, id);
+    return res.status(200).json(result);
   },
 );
 

@@ -25,9 +25,9 @@ const PICKER_LIMIT = 40;
 const PATH_TONES = ['tone-orange', 'tone-sage', 'tone-brown', 'tone-blue'];
 
 const COURSE_STATUS_LABEL: Record<CourseStatus, string> = {
-  DRAFT: 'Draft',
-  PUBLISHED: 'Published',
-  ARCHIVED: 'Archived',
+  DRAFT: 'مسودة',
+  PUBLISHED: 'منشور',
+  ARCHIVED: 'مؤرشف',
 };
 
 /** One editable row inside the manage dialog. */
@@ -49,21 +49,21 @@ function pathTone(id: string) {
 }
 
 function days(count: number) {
-  return `${count} ${count === 1 ? 'day' : 'days'}`;
+  return `عدد الأيام: ${count}`;
 }
 
 function plural(count: number, word: string) {
-  return `${count} ${word}${count === 1 ? '' : 's'}`;
+  return `عدد ${word}: ${count}`;
 }
 
 function describeChanges(changes: PathCoursesChange, orderChanged: boolean) {
   const parts: string[] = [];
-  if (changes.added) parts.push(`${plural(changes.added, 'course')} added`);
-  if (changes.removed) parts.push(`${plural(changes.removed, 'course')} removed`);
+  if (changes.added) parts.push(plural(changes.added, 'الكورسات المضافة'));
+  if (changes.removed) parts.push(plural(changes.removed, 'الكورسات المحذوفة'));
   if (changes.durationUpdated) {
-    parts.push(`${plural(changes.durationUpdated, 'duration')} updated`);
+    parts.push(plural(changes.durationUpdated, 'المدد المحدّثة'));
   }
-  if (orderChanged) parts.push('order updated');
+  if (orderChanged) parts.push('تم تحديث الترتيب');
   return parts;
 }
 
@@ -148,7 +148,7 @@ export default function LearningPaths() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Unable to load learning paths.');
+          setError(err instanceof Error ? err.message : 'تعذّر تحميل المسارات التعليمية.');
         }
       })
       .finally(() => {
@@ -210,7 +210,7 @@ export default function LearningPaths() {
       })
       .catch((err) => {
         if (cancelled) return;
-        show(err instanceof Error ? err.message : 'That path could not be loaded.', 'error');
+        show(err instanceof Error ? err.message : 'تعذّر تحميل المسار.', 'error');
         closeManage();
       })
       .finally(() => {
@@ -260,23 +260,23 @@ export default function LearningPaths() {
   const submitName = async () => {
     const value = nameValue.trim();
     if (value.length < 3 || value.length > 120) {
-      show('The name must be between 3 and 120 characters.', 'error');
+      show('يجب أن يتراوح طول الاسم بين 3 و120 حرفًا.', 'error');
       return;
     }
     setNameBusy(true);
     try {
       if (nameMode === 'create') {
         await api.createLearningPath(value);
-        show(`“${value}” created. Add courses to it next.`);
+        show(`تم إنشاء «\u2068${value}\u2069». أضف إليه الكورسات الآن.`);
       } else if (nameTarget) {
         await api.renameLearningPath(nameTarget.id, value);
-        show('Path renamed.');
+        show('تم تغيير اسم المسار.');
       }
       notifyDataChanged();
       closeName();
       setReload((current) => current + 1);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That change could not be saved.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حفظ التغيير.', 'error');
     } finally {
       setNameBusy(false);
     }
@@ -297,12 +297,12 @@ export default function LearningPaths() {
     setDeleteBusy(true);
     try {
       await api.deleteLearningPath(deleteTarget.id);
-      show(`“${deleteTarget.name}” deleted.`);
+      show(`تم حذف «\u2068${deleteTarget.name}\u2069».`);
       notifyDataChanged();
       closeDelete();
       setReload((current) => current + 1);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That path could not be deleted.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حذف المسار.', 'error');
     } finally {
       setDeleteBusy(false);
     }
@@ -320,18 +320,18 @@ export default function LearningPaths() {
     setReload((current) => current + 1);
     notifyDataChanged();
 
-    const parts = [`”${report.title}”`];
-    if (report.assigned) parts.push(`assigned to ${report.assigned} student${report.assigned === 1 ? '' : 's'}`);
+    const parts = [`«\u2068${report.title}\u2069»`];
+    if (report.assigned) parts.push(`عدد المتدرّبين المكلّفين حديثًا: ${report.assigned}`);
     const changed = parts.length > 1;
     if (report.alreadyAssigned) {
-      parts.push(`${report.alreadyAssigned} student${report.alreadyAssigned === 1 ? '' : 's'} already on it`);
+      parts.push(`عدد المتدرّبين المكلّفين به مسبقًا: ${report.alreadyAssigned}`);
     }
-    const summary = changed ? parts.join(' · ') : `No new assignments for ${parts[0]}`;
+    const summary = changed ? parts.join(' · ') : `لا توجد مهمّات جديدة للمسار ${parts[0]}`;
 
     if (report.failures.length) {
-      const detail = report.failures.slice(0, 2).join('; ');
-      const extra = report.failures.length > 2 ? ` (+${report.failures.length - 2} more)` : '';
-      show(`${summary}. Not completed: ${detail}${extra}`, 'error');
+      const detail = report.failures.slice(0, 2).join('؛ ');
+      const extra = report.failures.length > 2 ? ` (وحالات أخرى: ${report.failures.length - 2})` : '';
+      show(`${summary}. لم يكتمل: ${detail}${extra}`, 'error');
     } else {
       show(summary);
     }
@@ -345,7 +345,7 @@ export default function LearningPaths() {
 
   const addCourse = (course: CourseListItem) => {
     if (managed.length >= MAX_PATH_COURSES) {
-      show(`A path can hold at most ${MAX_PATH_COURSES} courses.`, 'error');
+      show(`الحد الأقصى لعدد الكورسات في المسار: ${MAX_PATH_COURSES}.`, 'error');
       return;
     }
     setManaged((current) => [
@@ -394,7 +394,7 @@ export default function LearningPaths() {
         value > MAX_DURATION_DAYS
       ) {
         show(
-          `${item.title}: duration must be a whole number of days between ${MIN_DURATION_DAYS} and ${MAX_DURATION_DAYS}.`,
+          `\u2068${item.title}\u2069: يجب أن تكون المدة عددًا صحيحًا من الأيام بين ${MIN_DURATION_DAYS} و${MAX_DURATION_DAYS}.`,
           'error',
         );
         return;
@@ -412,12 +412,12 @@ export default function LearningPaths() {
         managed.map((item) => item.courseId).join(',') !== originalOrder.join(',');
       const parts = describeChanges(changes, orderChanged);
       const summary = parts.length
-        ? `Path updated · ${parts.join(' · ')}`
-        : 'Path saved — no changes.';
+        ? `تم تحديث المسار · ${parts.join(' · ')}`
+        : 'تم حفظ المسار — دون تغييرات.';
 
       if (changes.cancelledAssignments > 0) {
         show(
-          `${summary}. ${plural(changes.cancelledAssignments, 'open assignment')} cancelled.`,
+          `${summary}. ${plural(changes.cancelledAssignments, 'المهمّات المفتوحة التي أُلغيت')}.`,
           'error',
         );
       } else {
@@ -427,7 +427,7 @@ export default function LearningPaths() {
       closeManage();
       setReload((current) => current + 1);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'The path could not be saved.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حفظ المسار.', 'error');
     } finally {
       setManageBusy(false);
     }
@@ -448,24 +448,24 @@ export default function LearningPaths() {
       <section className="course-hero" aria-labelledby="pathsPageTitle">
         <div className="course-hero-copy">
           <div className="course-breadcrumb">
-            <Link to="/dashboard">Dashboard</Link>
+            <Link to="/dashboard">لوحة التحكم</Link>
             <Icon name="chevron" />
-            <span>Learning paths</span>
+            <span>المسارات التعليمية</span>
           </div>
           <div className="eyebrow">
-            <span className="eyebrow-line" /> CURRICULUM
+            <span className="eyebrow-line" /> المنهج التدريبي
           </div>
           <h1 id="pathsPageTitle">
-            Learning paths<span className="title-period">.</span>
+            المسارات التعليمية<span className="title-period">.</span>
           </h1>
-          <p>Sequence courses into guided journeys that carry a team from first lesson to mastery.</p>
+          <p>رتّب الكورسات في مسارات تعليمية تقود الفريق من الدرس الأول إلى الإتقان.</p>
           <div className="course-hero-note">
             <span className="hero-note-icon">
               <Icon name="path" />
             </span>
             {totalPaths > 0
-              ? `${plural(totalPaths, 'path')} organised so far.`
-              : 'Build your first path to guide a whole team at once.'}
+              ? `${plural(totalPaths, 'المسارات التعليمية المنظّمة حتى الآن')}.`
+              : 'أنشئ مسارك الأول لتوجيه فريق كامل معًا.'}
           </div>        </div>
         <div className="course-illustration" aria-hidden="true">
           <svg viewBox="0 0 370 190" role="img">
@@ -497,19 +497,19 @@ export default function LearningPaths() {
         </div>
       </section>
 
-      <section className="course-panel" aria-label="Learning path list">
+      <section className="course-panel" aria-label="قائمة المسارات التعليمية">
         <div className="course-toolbar">
           <div className="lp-count-chip">
             <Icon name="path" />
-            <span>{plural(totalPaths, 'path')}</span>
+            <span>{plural(totalPaths, 'المسارات التعليمية')}</span>
           </div>
           <div className="course-toolbar-actions">
             <label className="course-search" htmlFor="pathSearch">
               <Icon name="search" />
               <input
                 id="pathSearch"
-                type="search"
-                placeholder="Search paths..."
+                type="search" dir="auto"
+                placeholder="ابحث عن المسارات..."
                 autoComplete="off"
                 maxLength={120}
                 value={searchInput}
@@ -518,7 +518,7 @@ export default function LearningPaths() {
             </label>
             <button className="create-course-button" type="button" onClick={openCreate}>
               <Icon name="plus" />
-              <span>Create path</span>
+              <span>إنشاء مسار</span>
             </button>
           </div>
         </div>
@@ -533,14 +533,14 @@ export default function LearningPaths() {
             <>
               <div className="lp-table-head" aria-hidden="true">
                 <span className="lp-number-head">#</span>
-                <span>Learning path</span>
-                <span>Courses</span>
-                <span>Students</span>
-                <span className="lp-heading-end">Actions</span>
+                <span>المسار التعليمي</span>
+                <span>الكورسات</span>
+                <span>المتدرّبون</span>
+                <span className="lp-heading-end">الإجراءات</span>
               </div>
 
               {loading ? (
-                <div className="requests-loading">Loading learning paths…</div>
+                <div className="requests-loading">جارٍ تحميل المسارات التعليمية…</div>
               ) : rows.length > 0 ? (
                 <div className="lp-rows">
                   {rows.map((path, index) => (
@@ -551,21 +551,21 @@ export default function LearningPaths() {
                           <Icon name="path" />
                         </span>
                         <div className="lp-title-copy">
-                          <strong>{path.name}</strong>
+                          <strong><bdi dir="auto">{path.name}</bdi></strong>
                           <span>
                             {path.courseCount === 0
-                              ? 'No courses yet'
-                              : plural(path.courseCount, 'course')}
+                              ? 'لا توجد كورسات بعد'
+                              : plural(path.courseCount, 'الكورسات')}
                           </span>
                         </div>
                       </div>
                       <div className="lp-metric">
                         <Icon name="book" />
-                        <strong>{path.courseCount.toLocaleString('en-US')}</strong>
+                        <strong>{path.courseCount.toLocaleString('ar-EG-u-nu-latn')}</strong>
                       </div>
                       <div className="lp-metric">
                         <Icon name="users" />
-                        <strong>{path.assignedStudentCount.toLocaleString('en-US')}</strong>
+                        <strong>{path.assignedStudentCount.toLocaleString('ar-EG-u-nu-latn')}</strong>
                       </div>
                       <div className="lp-actions">
                         <button
@@ -574,7 +574,7 @@ export default function LearningPaths() {
                           onClick={() => openManage(path)}
                         >
                           <Icon name="edit" />
-                          <span>Manage</span>
+                          <span>إدارة</span>
                         </button>
                         <button
                           type="button"
@@ -582,7 +582,7 @@ export default function LearningPaths() {
                           onClick={() => openAssign(path)}
                         >
                           <Icon name="users" />
-                          <span>Assign</span>
+                          <span>تعيين</span>
                         </button>
                         <button
                           type="button"
@@ -590,7 +590,7 @@ export default function LearningPaths() {
                           onClick={() => openRename(path)}
                         >
                           <Icon name="edit" />
-                          <span>Rename</span>
+                          <span>تغيير الاسم</span>
                         </button>
                         <button
                           type="button"
@@ -598,7 +598,7 @@ export default function LearningPaths() {
                           onClick={() => openDelete(path)}
                         >
                           <Icon name="trash" />
-                          <span>Delete</span>
+                          <span>حذف</span>
                         </button>
                       </div>
                     </article>
@@ -609,10 +609,10 @@ export default function LearningPaths() {
                   <span className="empty-state-icon">
                     <Icon name="search" />
                   </span>
-                  <strong>No learning paths found</strong>
-                  <p>Try a different name, or create a new path to get started.</p>
+                  <strong>لم يتم العثور على مسارات تعليمية</strong>
+                  <p>جرّب اسمًا آخر، أو أنشئ مسارًا جديدًا للبدء.</p>
                   <button type="button" className="clear-filters-button" onClick={clearFilters}>
-                    Clear search
+                    مسح البحث
                   </button>
                 </div>
               )}
@@ -620,15 +620,15 @@ export default function LearningPaths() {
               <footer className="course-table-footer">
                 <span>
                   {total === 0
-                    ? 'No paths match your search'
-                    : `Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${plural(total, 'path')}`}
+                    ? 'لا توجد مسارات تطابق بحثك'
+                    : <>عرض <bdi dir="ltr">{start + 1}–{Math.min(start + PAGE_SIZE, total)}</bdi> من إجمالي المسارات التعليمية: {total}</>}
                 </span>
                 {total > 0 && (
-                  <nav className="pagination" aria-label="Learning path pages">
+                  <nav className="pagination" aria-label="صفحات المسارات التعليمية">
                     <button
                       type="button"
                       className="page-control"
-                      aria-label="Previous page"
+                      aria-label="الصفحة السابقة"
                       disabled={page <= 1}
                       onClick={() => setPage((current) => Math.max(1, current - 1))}
                     >
@@ -650,7 +650,7 @@ export default function LearningPaths() {
                     <button
                       type="button"
                       className="page-control"
-                      aria-label="Next page"
+                      aria-label="الصفحة التالية"
                       disabled={page >= pageCount}
                       onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
                     >
@@ -665,9 +665,9 @@ export default function LearningPaths() {
       </section>
 
       <footer className="page-footer">
-        <span>Pharmacy Learning Portal</span>
+        <span>بوابة التعلُّم الصيدلي</span>
         <span>
-          <i /> Ordered courses, one clear journey
+          <i /> كورسات مرتّبة في مسار واضح
         </span>
       </footer>
 
@@ -685,33 +685,33 @@ export default function LearningPaths() {
           <div className="dialog-mark">
             <Icon name={nameMode === 'rename' ? 'edit' : 'plus'} />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closeName}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closeName}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
           <div className="dialog-eyebrow">
-            {nameMode === 'rename' ? 'RENAME PATH' : 'NEW LEARNING PATH'}
+            {nameMode === 'rename' ? 'تغيير اسم المسار' : 'مسار تعليمي جديد'}
           </div>
-          <h2>{nameMode === 'rename' ? 'Rename path' : 'Create a learning path'}</h2>
+          <h2>{nameMode === 'rename' ? 'تغيير اسم المسار' : 'إنشاء مسار تعليمي'}</h2>
           <label className="lp-field">
-            <span>Path name</span>
+            <span>اسم المسار</span>
             <input
-              type="text"
+              type="text" dir="auto"
               maxLength={120}
-              placeholder="e.g. New pharmacist onboarding"
+              placeholder="مثال: تأهيل الصيادلة الجدد"
               value={nameValue}
               onChange={(event) => setNameValue(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === 'Enter') void submitName();
               }}
             />
-            <small>{nameValue.trim().length}/120 · at least 3 characters</small>
+            <small><bdi dir="ltr">{nameValue.trim().length}/120</bdi> · 3 أحرف على الأقل</small>
           </label>
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeName}>
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -720,7 +720,7 @@ export default function LearningPaths() {
             onClick={() => void submitName()}
           >
             <Icon name={nameMode === 'rename' ? 'check' : 'plus'} />
-            {nameMode === 'rename' ? 'Save name' : 'Create path'}
+            {nameMode === 'rename' ? 'حفظ الاسم' : 'إنشاء مسار'}
           </button>
         </div>
       </dialog>
@@ -731,16 +731,16 @@ export default function LearningPaths() {
           <div className="dialog-mark">
             <Icon name="path" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closeManage}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closeManage}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">MANAGE COURSES</div>
-          <h2>{manageName || 'Learning path'}</h2>
+          <div className="dialog-eyebrow">إدارة الكورسات</div>
+          <h2><bdi dir="auto">{manageName || 'المسار التعليمي'}</bdi></h2>
 
           {manageLoading ? (
-            <div className="requests-loading">Loading path…</div>
+            <div className="requests-loading">جارٍ تحميل المسار…</div>
           ) : (
             <>
               {manageStats &&
@@ -751,36 +751,36 @@ export default function LearningPaths() {
                   0 && (
                   <p className="dialog-note">
                     <Icon name="users" />
-                    Students on this path: {manageStats.completed} completed ·{' '}
-                    {manageStats.inProgress} in progress · {manageStats.notStarted} not started ·{' '}
-                    {manageStats.cancelled} cancelled.
+                    حالات مهمّات المتدرّبين في هذا المسار: مكتملة: {manageStats.completed} ·{' '}
+                    قيد التنفيذ: {manageStats.inProgress} · لم تبدأ: {manageStats.notStarted} ·{' '}
+                    ملغاة: {manageStats.cancelled}.
                   </p>
                 )}
 
               <p className="sp-replace-warning">
                 <Icon name="close" />
-                Saving replaces the whole course list. Removing a course cancels any open
-                assignments on it, so reorder or remove with care.
+                يستبدل الحفظ قائمة الكورسات بالكامل. حذف كورس يلغي أي مهمّات مفتوحة
+                مرتبطة به، لذا أعد الترتيب أو احذف بحذر.
               </p>
 
               <div className="lp-manage-list">
                 {managed.length === 0 ? (
-                  <p className="lp-empty-inline">No courses yet. Add one below to start the path.</p>
+                  <p className="lp-empty-inline">لا توجد كورسات بعد. أضف كورسًا أدناه لبدء المسار.</p>
                 ) : (
                   managed.map((item, index) => (
                     <div className="lp-course-item" key={item.courseId}>
                       <span className="lp-course-order">{index + 1}</span>
                       <div className="lp-course-copy">
-                        <strong>{item.title}</strong>
+                        <strong><bdi dir="auto">{item.title}</bdi></strong>
                         <span>
-                          {COURSE_STATUS_LABEL[item.status]} · default{' '}
+                          {COURSE_STATUS_LABEL[item.status]} · المدة الافتراضية —{' '}
                           {days(item.defaultDurationDays)}
                         </span>
                       </div>
                       <label className="lp-duration">
-                        <span>Days</span>
+                        <span>عدد الأيام</span>
                         <input
-                          type="number"
+                          type="number" dir="ltr"
                           min={MIN_DURATION_DAYS}
                           max={MAX_DURATION_DAYS}
                           step={1}
@@ -793,7 +793,7 @@ export default function LearningPaths() {
                         <button
                           type="button"
                           className="lp-move-button"
-                          aria-label={`Move ${item.title} up`}
+                          aria-label={`نقل \u2068${item.title}\u2069 لأعلى`}
                           disabled={index === 0}
                           onClick={() => moveCourse(index, -1)}
                         >
@@ -802,7 +802,7 @@ export default function LearningPaths() {
                         <button
                           type="button"
                           className="lp-move-button lp-move-down"
-                          aria-label={`Move ${item.title} down`}
+                          aria-label={`نقل \u2068${item.title}\u2069 لأسفل`}
                           disabled={index === managed.length - 1}
                           onClick={() => moveCourse(index, 1)}
                         >
@@ -812,7 +812,7 @@ export default function LearningPaths() {
                       <button
                         type="button"
                         className="button button-remove"
-                        aria-label={`Remove ${item.title}`}
+                        aria-label={`حذف \u2068${item.title}\u2069`}
                         onClick={() => removeCourse(item.courseId)}
                       >
                         <Icon name="trash" />
@@ -824,16 +824,16 @@ export default function LearningPaths() {
 
               <div className="lp-picker">
                 <div className="lp-picker-head">
-                  <span>Add a course</span>
-                  <span>
+                  <span>إضافة كورس</span>
+                  <span dir="ltr">
                     {managed.length}/{MAX_PATH_COURSES}
                   </span>
                 </div>
                 <label className="course-search lp-picker-search">
                   <Icon name="search" />
                   <input
-                    type="search"
-                    placeholder="Search the course catalogue..."
+                    type="search" dir="auto"
+                    placeholder="ابحث في دليل الكورسات..."
                     autoComplete="off"
                     maxLength={120}
                     value={pickerSearch}
@@ -842,21 +842,21 @@ export default function LearningPaths() {
                 </label>
 
                 {pickerLoading ? (
-                  <div className="requests-loading">Searching courses…</div>
+                  <div className="requests-loading">جارٍ البحث عن الكورسات…</div>
                 ) : pickerOptions.length === 0 ? (
                   <p className="lp-empty-inline">
                     {pickerResults.length === 0
-                      ? 'No courses match that search.'
-                      : 'Every matching course is already in this path.'}
+                      ? 'لا توجد كورسات تطابق هذا البحث.'
+                      : 'كل الكورسات المطابقة موجودة بالفعل في هذا المسار.'}
                   </p>
                 ) : (
                   <ul className="lp-picker-list">
                     {pickerOptions.slice(0, PICKER_LIMIT).map((course) => (
                       <li className="lp-picker-item" key={course.id}>
                         <div className="lp-course-copy">
-                          <strong>{course.title}</strong>
+                          <strong><bdi dir="auto">{course.title}</bdi></strong>
                           <span>
-                            {COURSE_STATUS_LABEL[course.status]} · default{' '}
+                            {COURSE_STATUS_LABEL[course.status]} · المدة الافتراضية —{' '}
                             {days(course.defaultDurationDays)}
                           </span>
                         </div>
@@ -867,7 +867,7 @@ export default function LearningPaths() {
                           onClick={() => addCourse(course)}
                         >
                           <Icon name="plus" />
-                          <span>Add</span>
+                          <span>إضافة</span>
                         </button>
                       </li>
                     ))}
@@ -879,7 +879,7 @@ export default function LearningPaths() {
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeManage}>
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -888,7 +888,7 @@ export default function LearningPaths() {
             onClick={() => void saveManage()}
           >
             <Icon name="check" />
-            {manageBusy ? 'Saving…' : 'Save courses'}
+            {manageBusy ? 'جارٍ الحفظ…' : 'حفظ الكورسات'}
           </button>
         </div>
       </dialog>
@@ -903,27 +903,27 @@ export default function LearningPaths() {
           <div className="dialog-mark">
             <Icon name="trash" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closeDelete}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closeDelete}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">DELETE PATH</div>
-          <h2>Delete this learning path?</h2>
+          <div className="dialog-eyebrow">حذف المسار</div>
+          <h2>هل تريد حذف هذا المسار التعليمي؟</h2>
           {deleteTarget && (
             <>
-              <p className="lp-delete-name">{deleteTarget.name}</p>
+              <p className="lp-delete-name"><bdi dir="auto">{deleteTarget.name}</bdi></p>
               <p className="lp-delete-note">
-                The path currently holds {plural(deleteTarget.courseCount, 'course')} and is
-                assigned to {plural(deleteTarget.assignedStudentCount, 'student')}. Deleting it
-                fails while students are still actively assigned.
+                {plural(deleteTarget.courseCount, 'الكورسات')} ·{' '}
+                {plural(deleteTarget.assignedStudentCount, 'المتدرّبين المكلّفين بالمسار')}.
+                لا يمكن حذفه ما دامت هناك مهمّات نشطة للمتدرّبين فيه.
               </p>
             </>
           )}
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeDelete}>
-            Keep path
+            الاحتفاظ بالمسار
           </button>
           <button
             type="button"
@@ -932,7 +932,7 @@ export default function LearningPaths() {
             onClick={() => void confirmDelete()}
           >
             <Icon name="trash" />
-            {deleteBusy ? 'Deleting…' : 'Delete path'}
+            {deleteBusy ? 'جارٍ الحذف…' : 'حذف المسار'}
           </button>
         </div>
       </dialog>

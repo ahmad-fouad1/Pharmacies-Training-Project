@@ -25,7 +25,7 @@ export default function ResetPasswordPage() {
       await api.resetPassword({ token, password, confirmPassword });
       setDone(true);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to reset the password.');
+      setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
     } finally {
       setBusy(false);
     }
@@ -36,48 +36,48 @@ export default function ResetPasswordPage() {
       <section className="auth-panel">
         <div className="auth-card">
           <Link className="auth-back" to="/login">
-            <Icon name="arrow" /> Back to sign in
+            <Icon name="arrow" /> رجوع إلى تسجيل الدخول
           </Link>
 
           <div className="auth-brand">
-            <img className="auth-logo" src={logo} alt="صيدليات الأسرة pharmacy logo" />
+            <img className="auth-logo" src={logo} alt="شعار صيدليات الأسرة" />
             <div className="auth-brand-copy">
-              <strong>Pharmacy Learning Portal</strong>
-              <span>ACCOUNT RECOVERY</span>
+              <strong>بوابة التعلُّم — صيدليات الأسرة</strong>
+              <span>استعادة الحساب</span>
             </div>
           </div>
 
           <div className="auth-eyebrow">
-            <span className="eyebrow-line" /> RESET YOUR PASSWORD
+            <span className="eyebrow-line" /> إعادة تعيين كلمة المرور
           </div>
           <h1>
-            {done ? 'Password updated' : 'Choose a new password'}
+            {done ? 'تم تحديث كلمة المرور' : 'اختر كلمة مرور جديدة'}
             <span className="title-period">.</span>
           </h1>
 
           {done ? (
             <>
               <p className="auth-intro">
-                Your password has been reset successfully. Sign in with your new password.
+                تمت إعادة تعيين كلمة المرور بنجاح. سجّل الدخول بكلمة المرور الجديدة.
               </p>
               <button
                 className="auth-submit auth-single-action"
                 type="button"
                 onClick={() => navigate('/login')}
               >
-                Sign in <Icon name="arrow" />
+                تسجيل الدخول <Icon name="arrow" />
               </button>
             </>
           ) : (
             <>
               <p className="auth-intro">
-                Create a new password for your training account.
+                أنشئ كلمة مرور جديدة لحسابك التدريبي.
               </p>
 
               {!token && (
                 <div className="auth-error" role="alert">
                   <Icon name="close" />
-                  <span>Reset token is missing from the URL. Use the link from your email.</span>
+                  <span>رمز إعادة التعيين غير موجود في الرابط. استخدم الرابط المرسل إلى بريدك الإلكتروني.</span>
                 </div>
               )}
               {error && (
@@ -89,7 +89,7 @@ export default function ResetPasswordPage() {
 
               <form className="auth-form" onSubmit={submit}>
                 <div className="form-field">
-                  <label htmlFor="new-password">New password</label>
+                  <label htmlFor="new-password">كلمة المرور الجديدة</label>
                   <div className="input-wrap">
                     <Icon name="lock" />
                     <input
@@ -97,7 +97,7 @@ export default function ResetPasswordPage() {
                       name="password"
                       type="password"
                       autoComplete="new-password"
-                      placeholder="At least 8 characters"
+                      placeholder="8 أحرف على الأقل"
                       minLength={8}
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
@@ -107,7 +107,7 @@ export default function ResetPasswordPage() {
                 </div>
 
                 <div className="form-field">
-                  <label htmlFor="confirm-password">Confirm password</label>
+                  <label htmlFor="confirm-password">تأكيد كلمة المرور</label>
                   <div className="input-wrap">
                     <Icon name="lock" />
                     <input
@@ -115,7 +115,7 @@ export default function ResetPasswordPage() {
                       name="confirmPassword"
                       type="password"
                       autoComplete="new-password"
-                      placeholder="Repeat your new password"
+                      placeholder="أعد كتابة كلمة المرور الجديدة"
                       minLength={8}
                       value={confirmPassword}
                       onChange={(event) => setConfirmPassword(event.target.value)}
@@ -125,7 +125,7 @@ export default function ResetPasswordPage() {
                 </div>
 
                 <button className="auth-submit" type="submit" disabled={!token || busy}>
-                  {busy ? 'Resetting…' : 'Reset password'} <Icon name="arrow" />
+                  {busy ? 'جارٍ إعادة التعيين…' : 'إعادة تعيين كلمة المرور'} <Icon name="arrow" />
                 </button>
               </form>
             </>

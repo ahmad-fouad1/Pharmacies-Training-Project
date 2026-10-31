@@ -7,7 +7,6 @@ export const ASSIGNMENT_STATUSES = [
   "NOT_STARTED",
   "IN_PROGRESS",
   "COMPLETED",
-  "CANCELLED",
 ] as const;
 export const MAX_ASSIGNMENT_DURATION_DAYS = 365;
 
@@ -26,6 +25,7 @@ export const assignmentCreateSchema = z
     durationDays: durationDaysField.optional(),
     startDate: dateOnlySchema.optional(),
     dueDate: dateOnlySchema.optional(),
+    skipping: z.enum(["ALLOWED", "NOT_ALLOWED"]).optional(),
   })
   .refine(
     (value) => !(value.durationDays !== undefined && value.dueDate !== undefined),
@@ -76,6 +76,8 @@ export const assignmentUpdateSchema = z
     durationDays: durationDaysField.optional(),
     startDate: dateOnlySchema.optional(),
     dueDate: dateOnlySchema.optional(),
+    skipping: z.enum(["ALLOWED", "NOT_ALLOWED"]).optional(),
+    hidden: z.boolean().optional(),
   })
   .refine((value) => Object.keys(value).length > 0, {
     message: "Provide at least one field to update.",

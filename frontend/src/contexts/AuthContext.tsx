@@ -9,6 +9,7 @@ import {
 } from 'react';
 
 import { api, clearToken, getToken, setToken } from '../services/api/client';
+import { initializePushNotifications, unregisterPushNotifications } from '../services/notifications';
 import type { AuthUser } from '../types';
 
 interface AuthContextValue {
@@ -47,6 +48,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     };
   }, []);
 
+  useEffect(() => {
+    if (user) {
+      initializePushNotifications().catch((error) => {
+        console.error('Failed to initialize push notifications:', error);
+      });
+    }
+  }, [user]);
+
   const login = useCallback(async (identifier: string, password: string) => {
     const result = await api.login(identifier, password);
     setToken(result.accessToken);
@@ -55,6 +64,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const logout = useCallback(() => {
+    unregisterPushNotifications();
     clearToken();
     setUser(null);
   }, []);

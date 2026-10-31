@@ -46,7 +46,7 @@ export default function CreateAccountPage() {
       } catch (err) {
         if (!cancelled) {
           setDirectoriesError(
-            err instanceof Error ? err.message : 'Unable to load branches and jobs.',
+            err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.',
           );
         }
       } finally {
@@ -67,22 +67,22 @@ export default function CreateAccountPage() {
     setError('');
 
     if (!form.branchId) {
-      setError('Please select your branch.');
+      setError('يرجى اختيار فرعك.');
       setBusy(false);
       return;
     }
     if (!form.jobId) {
-      setError('Please select your job title.');
+      setError('يرجى اختيار وظيفتك.');
       setBusy(false);
       return;
     }
     if (!form.gender) {
-      setError('Please select your gender.');
+      setError('يرجى اختيار النوع.');
       setBusy(false);
       return;
     }
     if (!/^0\d{10}$/.test(form.phone)) {
-      setError('Phone number must contain exactly 11 digits and start with 0.');
+      setError('يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.');
       setBusy(false);
       return;
     }
@@ -98,7 +98,7 @@ export default function CreateAccountPage() {
       });
       setCreatedPhone(form.phone);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to create your account.');
+      setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
     } finally {
       setBusy(false);
     }
@@ -112,19 +112,19 @@ export default function CreateAccountPage() {
             <img
               className="auth-logo auth-logo-signin"
               src={logo}
-              alt="صيدليات الأسرة pharmacy logo"
+              alt="شعار صيدليات الأسرة"
             />
 
             <div className="auth-eyebrow">
-              <span className="eyebrow-line" /> EMPLOYEE ONBOARDING
+              <span className="eyebrow-line" /> انضمام الموظفين
             </div>
             <h1>
-              Request created<span className="title-period">.</span>
+              تم إنشاء الطلب<span className="title-period">.</span>
             </h1>
             <p className="auth-intro">
-              Your account request was created for <strong>{createdPhone}</strong>. An
-              administrator will review and activate it — you can sign in with your phone
-              number once the account is active.
+              تم إنشاء طلب تسجيل حسابك للرقم <strong dir="auto">{createdPhone}</strong>.
+              سيقوم مدير النظام بمراجعته وتنشيطه — يمكنك تسجيل الدخول برقم هاتفك بمجرد
+              تنشيط الحساب.
             </p>
 
             <button
@@ -132,7 +132,7 @@ export default function CreateAccountPage() {
               type="button"
               onClick={() => navigate('/login')}
             >
-              Back to sign in <Icon name="arrow" />
+              رجوع إلى تسجيل الدخول <Icon name="arrow" />
             </button>
           </div>
         </section>
@@ -145,25 +145,25 @@ export default function CreateAccountPage() {
       <section className="auth-panel">
         <div className="auth-card create-card">
           <Link className="auth-back" to="/login">
-            <Icon name="arrow" /> Back to sign in
+            <Icon name="arrow" /> رجوع إلى تسجيل الدخول
           </Link>
 
           <div className="auth-brand">
-            <img className="auth-logo" src={logo} alt="صيدليات الأسرة pharmacy logo" />
+            <img className="auth-logo" src={logo} alt="شعار صيدليات الأسرة" />
             <div className="auth-brand-copy">
-              <strong>Pharmacy Learning Portal</strong>
-              <span>EMPLOYEE ONBOARDING</span>
+              <strong>بوابة التعلُّم — صيدليات الأسرة</strong>
+              <span>انضمام الموظفين</span>
             </div>
           </div>
 
           <div className="auth-eyebrow">
-            <span className="eyebrow-line" /> CREATE YOUR ACCOUNT
+            <span className="eyebrow-line" /> أنشئ حسابك
           </div>
           <h1>
-            Join the learning portal<span className="title-period">.</span>
+            انضم إلى بوابة التعلُّم<span className="title-period">.</span>
           </h1>
           <p className="auth-intro">
-            Set up your profile to begin your learning journey.
+            جهّز ملفك الشخصي لتبدأ رحلتك التعليمية.
           </p>
 
           {error && (
@@ -175,15 +175,16 @@ export default function CreateAccountPage() {
 
           <form className="create-form" onSubmit={submit}>
             <div className="form-field full-field">
-              <label htmlFor="name">Full name</label>
+              <label htmlFor="name">الاسم بالكامل</label>
               <div className="input-wrap">
                 <Icon name="user" />
                 <input
                   id="name"
                   name="name"
                   type="text"
+                  dir="auto"
                   autoComplete="name"
-                  placeholder="Your full name"
+                  placeholder="اسمك بالكامل"
                   value={form.name}
                   onChange={(event) => setField('name', event.target.value)}
                   required
@@ -192,7 +193,7 @@ export default function CreateAccountPage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="phone">Phone number</label>
+              <label htmlFor="phone">رقم الهاتف</label>
               <div className="input-wrap">
                 <Icon name="phone" />
                 <input
@@ -200,6 +201,7 @@ export default function CreateAccountPage() {
                   name="phone"
                   type="tel"
                   inputMode="tel"
+                  dir="auto"
                   autoComplete="tel"
                   placeholder="01012345678"
                   value={form.phone}
@@ -209,11 +211,11 @@ export default function CreateAccountPage() {
                   required
                 />
               </div>
-              <small className="field-hint">11 digits starting with 0 — used to sign in.</small>
+              <small className="field-hint">11 رقمًا تبدأ بـ 0 — يُستخدم لتسجيل الدخول.</small>
             </div>
 
             <div className="form-field">
-              <label htmlFor="gender">Gender</label>
+              <label htmlFor="gender">النوع</label>
               <div className="select-wrap">
                 <select
                   id="gender"
@@ -223,17 +225,17 @@ export default function CreateAccountPage() {
                   required
                 >
                   <option value="" disabled>
-                    Select gender
+                    اختر النوع
                   </option>
-                  <option value="MALE">Male</option>
-                  <option value="FEMALE">Female</option>
+                  <option value="MALE">ذكر</option>
+                  <option value="FEMALE">أنثى</option>
                 </select>
                 <Icon name="chevron" />
               </div>
             </div>
 
             <div className="form-field">
-              <label htmlFor="job">Job title</label>
+              <label htmlFor="job">الوظيفة</label>
               <div className="select-wrap">
                 <select
                   id="job"
@@ -245,15 +247,15 @@ export default function CreateAccountPage() {
                 >
                   <option value="" disabled>
                     {directoriesLoading
-                      ? 'Loading job titles…'
+                      ? 'جارٍ تحميل الوظائف…'
                       : directoriesError
-                        ? 'Unable to load job titles'
+                        ? 'تعذّر تحميل الوظائف'
                         : jobs.length === 0
-                          ? 'No job titles available'
-                          : 'Select your role'}
+                          ? 'لا توجد وظائف متاحة'
+                          : 'اختر وظيفتك'}
                   </option>
                   {jobs.map((job) => (
-                    <option key={job.id} value={job.id}>
+                    <option key={job.id} value={job.id} dir="auto">
                       {job.name}
                     </option>
                   ))}
@@ -263,7 +265,7 @@ export default function CreateAccountPage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="branch">Branch</label>
+              <label htmlFor="branch">الفرع</label>
               <div className="select-wrap">
                 <select
                   id="branch"
@@ -277,15 +279,15 @@ export default function CreateAccountPage() {
                 >
                   <option value="" disabled>
                     {directoriesLoading
-                      ? 'Loading branches…'
+                      ? 'جارٍ تحميل الفروع…'
                       : directoriesError
-                        ? 'Unable to load branches'
+                        ? 'تعذّر تحميل الفروع'
                         : branches.length === 0
-                          ? 'No branches available'
-                          : 'Select your branch'}
+                          ? 'لا توجد فروع متاحة'
+                          : 'اختر فرعك'}
                   </option>
                   {branches.map((branch) => (
-                    <option key={branch.id} value={branch.id}>
+                    <option key={branch.id} value={branch.id} dir="auto">
                       {branch.name}
                     </option>
                   ))}
@@ -296,7 +298,7 @@ export default function CreateAccountPage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="create-password">Password</label>
+              <label htmlFor="create-password">كلمة المرور</label>
               <div className="input-wrap">
                 <Icon name="lock" />
                 <input
@@ -304,7 +306,7 @@ export default function CreateAccountPage() {
                   name="password"
                   type="password"
                   autoComplete="new-password"
-                  placeholder="At least 4 characters"
+                  placeholder="4 أحرف على الأقل"
                   minLength={4}
                   value={form.password}
                   onChange={(event) => setField('password', event.target.value)}
@@ -315,7 +317,7 @@ export default function CreateAccountPage() {
 
             <label className="consent full-field">
               <input type="checkbox" required />
-              <span>I confirm that the information I provided is accurate.</span>
+              <span>أؤكد أن المعلومات التي أدخلتها صحيحة.</span>
             </label>
 
             <button
@@ -329,14 +331,14 @@ export default function CreateAccountPage() {
                 jobs.length === 0
               }
             >
-              {busy ? 'Creating request…' : 'Create account'} <Icon name="arrow" />
+              {busy ? 'جارٍ إنشاء الطلب…' : 'إنشاء حساب'} <Icon name="arrow" />
             </button>
           </form>
 
           <p className="auth-alt">
-            Already have an account?{' '}
+            لديك حساب بالفعل؟{' '}
             <Link className="auth-link" to="/login">
-              Sign in
+              تسجيل الدخول
             </Link>
           </p>
         </div>

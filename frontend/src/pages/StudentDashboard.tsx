@@ -16,18 +16,16 @@ const PAGE_SIZE = 8;
 type StatusFilter = 'ALL' | AssignmentStatus;
 
 const FILTERS: Array<{ value: StatusFilter; label: string }> = [
-  { value: 'ALL', label: 'All' },
-  { value: 'NOT_STARTED', label: 'Not started' },
-  { value: 'IN_PROGRESS', label: 'In progress' },
-  { value: 'COMPLETED', label: 'Completed' },
-  { value: 'CANCELLED', label: 'Cancelled' },
+  { value: 'ALL', label: 'الكل' },
+  { value: 'NOT_STARTED', label: 'لم تبدأ' },
+  { value: 'IN_PROGRESS', label: 'قيد التنفيذ' },
+  { value: 'COMPLETED', label: 'مكتملة' },
 ];
 
 const STATUS_META: Record<AssignmentStatus, { label: string; tone: string }> = {
-  NOT_STARTED: { label: 'Not started', tone: 'not-started' },
-  IN_PROGRESS: { label: 'In progress', tone: 'in-progress' },
-  COMPLETED: { label: 'Completed', tone: 'completed' },
-  CANCELLED: { label: 'Cancelled', tone: 'cancelled' },
+  NOT_STARTED: { label: 'لم تبدأ', tone: 'not-started' },
+  IN_PROGRESS: { label: 'قيد التنفيذ', tone: 'in-progress' },
+  COMPLETED: { label: 'مكتملة', tone: 'completed' },
 };
 
 // The API has no course art, so a stable icon is derived from the course id.
@@ -54,7 +52,7 @@ function parseDateOnly(value: string) {
 }
 
 function formatDate(value: string) {
-  return parseDateOnly(value).toLocaleDateString(undefined, {
+  return parseDateOnly(value).toLocaleDateString('ar-EG-u-nu-latn', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -63,10 +61,7 @@ function formatDate(value: string) {
 
 function dueMeta(assignment: StudentAssignment) {
   if (assignment.status === 'COMPLETED') {
-    return { text: 'Completed', tone: 'done' as const };
-  }
-  if (assignment.status === 'CANCELLED') {
-    return { text: 'Cancelled', tone: 'normal' as const };
+    return { text: 'مكتملة', tone: 'done' as const };
   }
   const due = parseDateOnly(assignment.dueDate);
   const today = new Date();
@@ -74,18 +69,18 @@ function dueMeta(assignment: StudentAssignment) {
   const days = Math.round((due.getTime() - today.getTime()) / 86_400_000);
   if (days < 0) {
     const n = Math.abs(days);
-    return { text: `Overdue by ${n} day${n === 1 ? '' : 's'}`, tone: 'overdue' as const };
+    return { text: `تجاوز الموعد بمقدار ${n} ${n === 1 ? 'يوم' : 'أيام'}`, tone: 'overdue' as const };
   }
-  if (days === 0) return { text: 'Due today', tone: 'soon' as const };
-  if (days <= 7) return { text: `Due in ${days} day${days === 1 ? '' : 's'}`, tone: 'soon' as const };
-  return { text: `Due ${formatDate(assignment.dueDate)}`, tone: 'normal' as const };
+  if (days === 0) return { text: 'الموعد النهائي اليوم', tone: 'soon' as const };
+  if (days <= 7) return { text: `الموعد النهائي بعد ${days} ${days === 1 ? 'يوم' : 'أيام'}`, tone: 'soon' as const };
+  return { text: `الموعد النهائي ${formatDate(assignment.dueDate)}`, tone: 'normal' as const };
 }
 
 function assignmentCta(status: AssignmentStatus) {
-  if (status === 'NOT_STARTED') return 'Start';
-  if (status === 'IN_PROGRESS') return 'Continue';
-  if (status === 'COMPLETED') return 'Review';
-  return 'View';
+  if (status === 'NOT_STARTED') return 'بدء';
+  if (status === 'IN_PROGRESS') return 'متابعة';
+  if (status === 'COMPLETED') return 'مراجعة';
+  return 'عرض';
 }
 
 export default function StudentDashboard() {
@@ -105,7 +100,7 @@ export default function StudentDashboard() {
     try {
       setDashboard(await api.myDashboard());
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Your learning summary could not be loaded.');
+      setError(err instanceof Error ? err.message : 'تعذّر تحميل ملخّص تعلُّمك.');
     }
   }, []);
 
@@ -130,7 +125,7 @@ export default function StudentDashboard() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Your assignments could not be loaded.');
+          setError(err instanceof Error ? err.message : 'تعذّر تحميل مهمّاتك.');
         }
       })
       .finally(() => {
@@ -152,13 +147,12 @@ export default function StudentDashboard() {
     NOT_STARTED: summary?.notStarted ?? 0,
     IN_PROGRESS: summary?.inProgress ?? 0,
     COMPLETED: summary?.completed ?? 0,
-    CANCELLED: summary?.cancelled ?? 0,
   };
 
   const total = meta?.total ?? 0;
   const pageCount = Math.max(1, meta?.pageCount ?? 1);
   const start = (page - 1) * PAGE_SIZE;
-  const firstName = (user?.name ?? 'there').split(' ')[0];
+  const firstName = (user?.name ?? 'متدرّب').split(' ')[0];
   const paths = dashboard?.paths ?? [];
 
   const openAssignment = (id: string) => navigate(`/me/assignments/${id}`);
@@ -168,18 +162,18 @@ export default function StudentDashboard() {
       <section className="welcome-section" aria-labelledby="studentWelcomeTitle">
         <div className="welcome-copy">
           <div className="eyebrow">
-            <span className="eyebrow-line" /> MY LEARNING PORTAL
+            <span className="eyebrow-line" /> بوابة تعلُّمي
           </div>
           <h1 id="studentWelcomeTitle">
-            Welcome back, {firstName}
+            مرحبًا بعودتك، <bdi>{firstName}</bdi>
             <span className="title-period">.</span>
           </h1>
-          <p>Pick up where you left off and keep building your pharmacy skills.</p>
+          <p>تابع من حيث توقّفت وواصل تطوير مهاراتك الصيدلية.</p>
           <div className="welcome-meta">
             <span className="welcome-meta-icon">
               <Icon name="leaf" />
             </span>
-            <span>Small steps in learning. Better outcomes in care.</span>
+            <span>خطوات صغيرة في التعلُّم. نتائج أفضل في الرعاية.</span>
           </div>
         </div>
         <div className="sp-hero-art" aria-hidden="true">
@@ -212,21 +206,21 @@ export default function StudentDashboard() {
       {error && (
         <div className="dashboard-error" role="alert">
           <Icon name="close" />
-          <span>{error}</span>
+          <span dir="auto">{error}</span>
         </div>
       )}
 
-      <section className="stats-grid sp-stats" aria-label="Learning summary">
+      <section className="stats-grid sp-stats" aria-label="ملخّص التعلُّم">
         <div className="stat-card stat-orange">
           <span className="stat-icon icon-orange">
             <Icon name="book" />
           </span>
           <div className="stat-copy">
             <strong className="stat-number">{summary?.total ?? '—'}</strong>
-            <span className="stat-label">My assignments</span>
+            <span className="stat-label">مهمّاتي</span>
             <span className="stat-note">
               <Icon name="clock" />
-              {counts.NOT_STARTED} not started
+              {counts.NOT_STARTED} لم تبدأ
             </span>
           </div>
         </div>
@@ -243,10 +237,10 @@ export default function StudentDashboard() {
           </span>
           <div className="stat-copy">
             <strong className="stat-number">{summary?.inProgress ?? '—'}</strong>
-            <span className="stat-label">In progress</span>
+            <span className="stat-label">قيد التنفيذ</span>
             <span className="stat-note note-green">
               <Icon name="arrow" />
-              Continue learning
+              متابعة التعلُّم
             </span>
           </div>
         </button>
@@ -263,10 +257,10 @@ export default function StudentDashboard() {
           </span>
           <div className="stat-copy">
             <strong className="stat-number">{summary?.completed ?? '—'}</strong>
-            <span className="stat-label">Completed</span>
+            <span className="stat-label">مكتملة</span>
             <span className="stat-note">
               <Icon name="check" />
-              Well done
+              أحسنت
             </span>
           </div>
         </button>
@@ -276,18 +270,18 @@ export default function StudentDashboard() {
           </span>
           <div className="stat-copy">
             <strong className="stat-number">{summary?.overdue ?? '—'}</strong>
-            <span className="stat-label">Overdue</span>
+            <span className="stat-label">تجاوز الموعد</span>
             <span className="stat-note note-orange">
               <Icon name="clock" />
-              {summary?.dueSoon ?? 0} due soon
+              {summary?.dueSoon ?? 0} يقترب موعدها النهائي
             </span>
           </div>
         </div>
       </section>
 
-      <section className="sp-panel" aria-label="My assignments">
+      <section className="sp-panel" aria-label="مهمّاتي">
         <div className="sp-toolbar">
-          <div className="sp-filters" role="group" aria-label="Filter assignments by status">
+          <div className="sp-filters" role="group" aria-label="تصفية المهمّات حسب الحالة">
             {FILTERS.map((filter) => {
               const selected = statusFilter === filter.value;
               return (
@@ -307,20 +301,20 @@ export default function StudentDashboard() {
             })}
           </div>
           <button type="button" className="sp-panel-link" onClick={refresh}>
-            Refresh list <Icon name="arrow" />
+            تحديث القائمة <Icon name="arrow" />
           </button>
         </div>
 
         <div className="sp-table-head" aria-hidden="true">
-          <span>Course</span>
-          <span>Questions</span>
-          <span>Status</span>
-          <span>Timeline</span>
-          <span className="sp-heading-end">Action</span>
+          <span>الكورس</span>
+          <span>الأداء</span>
+          <span>الحالة</span>
+          <span>الجدول الزمني</span>
+          <span className="sp-heading-end">الإجراء</span>
         </div>
 
         {loading ? (
-          <div className="requests-loading">Loading your assignments…</div>
+          <div className="requests-loading">جارٍ تحميل مهمّاتك…</div>
         ) : rows.length > 0 ? (
           <div className="sp-rows">
             {rows.map((assignment) => {
@@ -339,24 +333,23 @@ export default function StudentDashboard() {
                       <Icon name={visual.icon} />
                     </span>
                     <div className="sp-course-copy">
-                      <strong>{assignment.course.title}</strong>
+                      <strong dir="auto">{assignment.course.title}</strong>
                       <span>
                         {assignment.course.videoDuration
-                          ? `${Math.round(assignment.course.videoDuration / 60)} min lesson`
-                          : 'Self-paced lesson'}
+                          ? `درس مدته ${Math.round(assignment.course.videoDuration / 60)} دقيقة`
+                          : 'درس بالوتيرة التي تناسبك'}
                       </span>
                     </div>
                   </div>
 
-                  <div className="sp-progress-cell">
-                    <div className="sp-progress-bar" aria-hidden="true">
-                      <span style={{ width: `${pct}%` }} />
-                    </div>
-                    <small>
-                      {progress
-                        ? `${progress.answeredQuestions}/${progress.totalQuestions} answered · ${progress.correctAnswers} correct`
-                        : 'No questions yet'}
-                    </small>
+                  <div className="sp-performance-cell">
+                    {assignment.status === 'COMPLETED' && typeof assignment.performanceRate === 'number' ? (
+                      <span className="sp-performance-badge">
+                        <bdi dir="ltr">{assignment.performanceRate.toFixed(1)}%</bdi>
+                      </span>
+                    ) : (
+                      <span className="sp-performance-pending">—</span>
+                    )}
                   </div>
 
                   <div className="sp-status-cell">
@@ -388,12 +381,12 @@ export default function StudentDashboard() {
               <Icon name={statusFilter === 'ALL' ? 'sparkles' : 'search'} />
             </span>
             <strong>
-              {statusFilter === 'ALL' ? 'No assignments yet' : 'Nothing in this list'}
+              {statusFilter === 'ALL' ? 'لا توجد مهمّات بعد' : 'لا توجد عناصر في هذه القائمة'}
             </strong>
             <p>
               {statusFilter === 'ALL'
-                ? 'When courses are assigned to you, they will show up here.'
-                : 'Try a different status filter to see more of your learning.'}
+                ? 'ستظهر الكورسات هنا عند تعيينها لك.'
+                : 'جرّب تصفية بحالة أخرى لعرض المزيد من تعلُّمك.'}
             </p>
             {statusFilter !== 'ALL' && (
               <button
@@ -404,7 +397,7 @@ export default function StudentDashboard() {
                   setPage(1);
                 }}
               >
-                Show all assignments
+                عرض كل المهمّات
               </button>
             )}
           </div>
@@ -413,15 +406,15 @@ export default function StudentDashboard() {
         <footer className="sp-table-footer">
           <span>
             {total === 0
-              ? 'Nothing to show yet'
-              : `Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total} assignment${total === 1 ? '' : 's'}`}
+              ? 'لا يوجد ما يُعرض بعد'
+              : `عرض \u2066${start + 1}–${Math.min(start + PAGE_SIZE, total)}\u2069 من ${total} ${total === 1 ? 'مهمّة' : 'مهمّات'}`}
           </span>
           {total > 0 && (
-            <nav className="pagination" aria-label="Assignment list pages">
+            <nav className="pagination" aria-label="صفحات قائمة المهمّات">
               <button
                 type="button"
                 className="page-control"
-                aria-label="Previous page"
+                aria-label="الصفحة السابقة"
                 disabled={page <= 1}
                 onClick={() => setPage((current) => Math.max(1, current - 1))}
               >
@@ -443,7 +436,7 @@ export default function StudentDashboard() {
               <button
                 type="button"
                 className="page-control"
-                aria-label="Next page"
+                aria-label="الصفحة التالية"
                 disabled={page >= pageCount}
                 onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
               >
@@ -458,10 +451,10 @@ export default function StudentDashboard() {
         <div className="section-heading">
           <div>
             <div className="section-kicker">
-              <span className="section-kicker-mark">✦</span> LEARNING PATHS
+              <span className="section-kicker-mark">✦</span> المسارات التعليمية
             </div>
-            <h2 id="spPathsTitle">Your learning paths</h2>
-            <p>Follow a structured sequence of courses.</p>
+            <h2 id="spPathsTitle">مساراتك التعليمية</h2>
+            <p>تابع سلسلة منظّمة من الكورسات.</p>
           </div>
         </div>
 
@@ -474,9 +467,9 @@ export default function StudentDashboard() {
                     <Icon name="path" />
                   </span>
                   <div className="sp-path-copy">
-                    <strong>{path.name}</strong>
+                    <strong dir="auto">{path.name}</strong>
                     <span>
-                      {path.totalCourses} course{path.totalCourses === 1 ? '' : 's'}
+                      {path.totalCourses} {path.totalCourses === 1 ? 'كورس' : 'كورسات'}
                     </span>
                   </div>
                 </div>
@@ -485,20 +478,20 @@ export default function StudentDashboard() {
                 </div>
                 <div className="sp-path-meta">
                   <span>
-                    <i className="sp-dot sp-dot-done" /> {path.completed} completed
+                    <i className="sp-dot sp-dot-done" /> {path.completed} مكتملة
                   </span>
                   <span>
                     <i className="sp-dot sp-dot-open" />
-                    {path.inProgress + path.notStarted} open
+                    {path.inProgress + path.notStarted} متاحة
                   </span>
                 </div>
                 <div className="sp-path-foot">
                   <span>
                     {path.nextDueDate
-                      ? `Next due ${formatDate(path.nextDueDate)}`
-                      : 'No upcoming due date'}
+                      ? `الموعد النهائي التالي ${formatDate(path.nextDueDate)}`
+                      : 'لا يوجد موعد نهائي قادم'}
                   </span>
-                  <span className="sp-path-percent">{pctOf(path.completed, path.totalCourses)}%</span>
+                  <span className="sp-path-percent"><bdi dir="ltr">{pctOf(path.completed, path.totalCourses)}%</bdi></span>
                 </div>
               </article>
             ))}
@@ -508,16 +501,16 @@ export default function StudentDashboard() {
             <span className="empty-state-icon">
               <Icon name="path" />
             </span>
-            <strong>No learning paths yet</strong>
-            <p>Learning paths group related courses into a guided journey.</p>
+            <strong>لا توجد مسارات تعليمية بعد</strong>
+            <p>تجمع المسارات التعليمية الكورسات المترابطة في رحلة موجّهة.</p>
           </div>
         )}
       </section>
 
       <footer className="page-footer">
-        <span>Pharmacy Learning Portal</span>
+        <span>بوابة التعلُّم الصيدلي</span>
         <span>
-          <i /> Learning better, caring better.
+          <i /> تعلُّم أفضل، رعاية أفضل.
         </span>
       </footer>
     </>

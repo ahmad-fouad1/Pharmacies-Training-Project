@@ -5,11 +5,13 @@ import { api } from '../services/api/client';
 import { Icon } from '../components/ui/Icons';
 import WhatsAppButton from '../components/ui/WhatsAppButton';
 import { useToast } from '../components/ui/Toast';
+import { useAuth } from '../contexts/AuthContext';
 import { notifyDataChanged } from '../lib/events';
 import type {
   AccountRequestItem,
   AccountRequestStatus,
   PaginationMeta,
+  Role,
   StudentDetail,
   StudentListItem,
   UserStatus,
@@ -22,24 +24,24 @@ type Tab = 'directory' | 'requests';
 type StatusFilter = 'ALL' | UserStatus;
 
 const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
-  { value: 'ALL', label: 'All' },
-  { value: 'ACTIVE', label: 'Active' },
-  { value: 'INACTIVE', label: 'Inactive' },
-  { value: 'SUSPENDED', label: 'Suspended' },
+  { value: 'ALL', label: 'الكل' },
+  { value: 'ACTIVE', label: 'نشط' },
+  { value: 'INACTIVE', label: 'غير نشط' },
+  { value: 'SUSPENDED', label: 'موقوف' },
 ];
 
 const STATUS_META: Record<UserStatus, { label: string; tone: string }> = {
-  ACTIVE: { label: 'Active', tone: 'active' },
-  INACTIVE: { label: 'Inactive', tone: 'inactive' },
-  SUSPENDED: { label: 'Suspended', tone: 'suspended' },
+  ACTIVE: { label: 'نشط', tone: 'active' },
+  INACTIVE: { label: 'غير نشط', tone: 'inactive' },
+  SUSPENDED: { label: 'موقوف', tone: 'suspended' },
 };
 
 const REQUEST_STATUS_META: Record<AccountRequestStatus, { label: string; tone: string }> = {
-  EMAIL_UNVERIFIED: { label: 'Email unverified', tone: 'unverified' },
-  PENDING_APPROVAL: { label: 'Awaiting approval', tone: 'pending' },
-  REJECTED: { label: 'Rejected', tone: 'rejected' },
-  INVITATION_SENT: { label: 'Invitation sent', tone: 'sent' },
-  COMPLETED: { label: 'Completed', tone: 'completed' },
+  EMAIL_UNVERIFIED: { label: 'البريد الإلكتروني غير مؤكّد', tone: 'unverified' },
+  PENDING_APPROVAL: { label: 'بانتظار الموافقة', tone: 'pending' },
+  REJECTED: { label: 'مرفوض', tone: 'rejected' },
+  INVITATION_SENT: { label: 'تم إرسال الدعوة', tone: 'sent' },
+  COMPLETED: { label: 'مكتملة', tone: 'completed' },
 };
 
 const REQUEST_STATUSES: AccountRequestStatus[] = [
@@ -60,11 +62,11 @@ function initials(name: string) {
 }
 
 function genderLabel(gender: string) {
-  return gender.charAt(0) + gender.slice(1).toLowerCase();
+  return gender === 'MALE' ? 'ذكر' : gender === 'FEMALE' ? 'أنثى' : '—';
 }
 
 function formatDate(value: string) {
-  return new Date(value).toLocaleDateString(undefined, {
+  return new Date(value).toLocaleDateString('ar-EG-u-nu-latn', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -72,7 +74,7 @@ function formatDate(value: string) {
 }
 
 function formatTimestamp(value: string) {
-  return new Date(value).toLocaleString(undefined, {
+  return new Date(value).toLocaleString('ar-EG-u-nu-latn', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -83,6 +85,10 @@ function formatTimestamp(value: string) {
 
 export default function UsersPage() {
   const { show, toastNode } = useToast();
+  const { user } = useAuth();
+  // A manager reads the same roster, but the branch is forced server-side and every
+  // write here belongs to an administrator.
+  const isAdmin = user?.role === 'ADMIN';
 
   const [tab, setTab] = useState<Tab>('directory');
 
@@ -191,7 +197,7 @@ export default function UsersPage() {
       })
       .catch((err) => {
         if (!cancelled) {
-          setError(err instanceof Error ? err.message : 'Unable to load users.');
+          setError(err instanceof Error ? err.message : 'تعذّر تحميل المستخدمين.');
         }
       })
       .finally(() => {
@@ -222,10 +228,12 @@ export default function UsersPage() {
   }, []);
 
   useEffect(() => {
+    if (!isAdmin) return;
     void loadRequests(reqStatus, reqPage);
-  }, [reqStatus, reqPage, reload, loadRequests]);
+  }, [isAdmin, reqStatus, reqPage, reload, loadRequests]);
 
   useEffect(() => {
+    if (!isAdmin) return;
     let cancelled = false;
     api
       .accountRequestCount('PENDING_APPROVAL')
@@ -236,7 +244,7 @@ export default function UsersPage() {
     return () => {
       cancelled = true;
     };
-  }, [reload]);
+  }, [isAdmin, reload]);
 
   /* Detail dialog --------------------------------------------------------- */
   const openDetail = async (id: string) => {
@@ -249,7 +257,7 @@ export default function UsersPage() {
       const result = await api.getStudent(id);
       setDetail(result.student);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That user could not be loaded.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر تحميل بيانات المستخدم.', 'error');
       detailRef.current?.close();
       setDetailId('');
     } finally {
@@ -268,7 +276,7 @@ export default function UsersPage() {
     setBusyId(id);
     try {
       await api.activateStudent(id);
-      show('Account activated. The user can sign in now.');
+      show('تم تفعيل الحساب. يمكن للمستخدم تسجيل الدخول الآن.');
       notifyDataChanged();
       setReload((current) => current + 1);
       if (detailId === id) {
@@ -276,7 +284,33 @@ export default function UsersPage() {
         if (refreshed) setDetail(refreshed.student);
       }
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That account could not be activated.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر تفعيل الحساب.', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const setLearnerRole = async (
+    student: StudentListItem,
+    role: Extract<Role, 'STUDENT' | 'MANAGER'>,
+  ) => {
+    setBusyId(student.id);
+    try {
+      await api.setStudentRole(student.id, role);
+      show(
+        role === 'MANAGER'
+          ? `يمكن الآن لـ \u2068${student.name}\u2069 الاطّلاع على إحصائيات الفرع الخاص به.`
+          : `تمت إعادة دور \u2068${student.name}\u2069 إلى متدرّب.`,
+        'success',
+      );
+      notifyDataChanged();
+      setReload((current) => current + 1);
+      if (detailId === student.id) {
+        const refreshed = await api.getStudent(student.id).catch(() => null);
+        if (refreshed) setDetail(refreshed.student);
+      }
+    } catch (err) {
+      show(err instanceof Error ? err.message : 'تعذّر تغيير الدور.', 'error');
     } finally {
       setBusyId('');
     }
@@ -286,12 +320,12 @@ export default function UsersPage() {
     setBusyId(id);
     try {
       await api.deleteStudent(id);
-      show('User removed.');
+      show('تم حذف المستخدم.');
       notifyDataChanged();
       closeDetail();
       setReload((current) => current + 1);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That user could not be removed.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حذف المستخدم.', 'error');
     } finally {
       setBusyId('');
     }
@@ -314,21 +348,21 @@ export default function UsersPage() {
     if (!detail) return;
     const email = promoteEmail.trim();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setPromoteError('Enter a valid email address for the new administrator.');
+      setPromoteError('أدخل بريدًا إلكترونيًا صالحًا لمدير النظام الجديد.');
       return;
     }
 
     setBusyId(detail.id);
     try {
       await api.promoteStudent(detail.id, email);
-      show(`${detail.name} was promoted to administrator.`, 'success');
+      show(`تمت ترقية \u2068${detail.name}\u2069 إلى مدير النظام.`, 'success');
       notifyDataChanged();
       closePromote();
       closeDetail();
       setReload((current) => current + 1);
     } catch (err) {
       setPromoteError(
-        err instanceof Error ? err.message : 'That user could not be promoted.',
+        err instanceof Error ? err.message : 'تعذّرت ترقية المستخدم.',
       );
     } finally {
       setBusyId('');
@@ -358,18 +392,18 @@ export default function UsersPage() {
   const submitEmail = async () => {
     const email = newEmail.trim();
     if (!email) {
-      setEmailError('Email address is required.');
+      setEmailError('البريد الإلكتروني مطلوب.');
       return;
     }
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
-      setEmailError('Enter a valid email address.');
+      setEmailError('أدخل بريدًا إلكترونيًا صالحًا.');
       return;
     }
 
     setBusyId(emailDialogId);
     try {
       await api.updateStudentEmail(emailDialogId, email);
-      show('Email updated successfully.', 'success');
+      show('تم تحديث البريد الإلكتروني بنجاح.', 'success');
       notifyDataChanged();
       closeEmailDialog();
       // Reload detail to show updated email
@@ -378,7 +412,7 @@ export default function UsersPage() {
         setDetail(result.student);
       }
     } catch (err) {
-      setEmailError(err instanceof Error ? err.message : 'Failed to update email.');
+      setEmailError(err instanceof Error ? err.message : 'تعذّر تحديث البريد الإلكتروني.');
     } finally {
       setBusyId('');
     }
@@ -406,22 +440,22 @@ export default function UsersPage() {
 
   const submitPassword = async () => {
     if (newPassword.length < 8) {
-      setPasswordError('Password must be at least 8 characters long.');
+      setPasswordError('يجب ألا تقل كلمة المرور عن 8 أحرف.');
       return;
     }
     if (newPassword !== confirmPassword) {
-      setPasswordError('Passwords do not match.');
+      setPasswordError('كلمتا المرور غير متطابقتين.');
       return;
     }
 
     setBusyId(passwordDialogId);
     try {
       await api.adminResetPassword(passwordDialogId, newPassword);
-      show('Password reset successfully.', 'success');
+      show('تمت إعادة تعيين كلمة المرور بنجاح.', 'success');
       notifyDataChanged();
       closePasswordDialog();
     } catch (err) {
-      setPasswordError(err instanceof Error ? err.message : 'Failed to reset password.');
+      setPasswordError(err instanceof Error ? err.message : 'تعذّرت إعادة تعيين كلمة المرور.');
     } finally {
       setBusyId('');
     }
@@ -432,13 +466,13 @@ export default function UsersPage() {
     setBusyId(request.id);
     try {
       await api.approveAccountRequest(request.id);
-      show(`${request.name}'s account was approved.`);
+      show(`تمت الموافقة على حساب \u2068${request.name}\u2069.`);
       notifyDataChanged();
       setRequestDialog(null);
       requestRef.current?.close();
       setReload((current) => current + 1);
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That request could not be approved.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّرت الموافقة على الطلب.', 'error');
     } finally {
       setBusyId('');
     }
@@ -472,22 +506,29 @@ export default function UsersPage() {
       <section className="course-hero" aria-labelledby="usersPageTitle">
         <div className="course-hero-copy">
           <div className="course-breadcrumb">
-            <Link to="/dashboard">Dashboard</Link>
+            <Link to={isAdmin ? '/dashboard' : '/me'}>{isAdmin ? 'لوحة التحكم' : 'تعلّمي'}</Link>
             <Icon name="chevron" />
-            <span>Users &amp; requests</span>
+            <span>{isAdmin ? 'المستخدمون والطلبات' : 'فرعي'}</span>
           </div>
           <div className="eyebrow">
-            <span className="eyebrow-line" /> ACCESS MANAGEMENT
+            <span className="eyebrow-line" /> {isAdmin ? 'إدارة الوصول' : 'متدرّبو الفرع'}
           </div>
           <h1 id="usersPageTitle">
-            Users &amp; requests<span className="title-period">.</span>
+            {isAdmin ? 'المستخدمون والطلبات' : 'فرعي'}
+            <span className="title-period">.</span>
           </h1>
-          <p>Manage staff accounts, review signup requests, and control who can learn.</p>
+          <p>
+            {isAdmin
+              ? 'أدِر حسابات الموظفين، وراجع طلبات التسجيل، وحدّد من يمكنه التعلُّم.'
+              : 'اطّلع على متدرّبي فرعك وافتح صفحة الإحصائيات لأي متدرّب.'}
+          </p>
           <div className="course-hero-note">
             <span className="hero-note-icon">
               <Icon name="shield" />
             </span>
-            Every account is approved before it can sign in.
+            {isAdmin
+              ? 'يجب الموافقة على كل حساب قبل السماح بتسجيل الدخول.'
+              : 'تظهر بيانات فرعك فقط، وهي متاحة للاطّلاع دون تعديل.'}
           </div>
         </div>
         <div className="course-illustration" aria-hidden="true">
@@ -511,29 +552,34 @@ export default function UsersPage() {
         </div>
       </section>
 
-      <div className="up-tabs" role="tablist" aria-label="Users sections">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'directory'}
-          className={`up-tab${tab === 'directory' ? ' is-active' : ''}`}
-          onClick={() => setTab('directory')}
-        >
-          <Icon name="users" />
-          Directory <span className="up-tab-count">{counts.ALL}</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'requests'}
-          className={`up-tab${tab === 'requests' ? ' is-active' : ''}`}
-          onClick={() => setTab('requests')}
-        >
-          <Icon name="plus-user" />
-          Requests
-          {pendingCount > 0 && <span className="up-tab-count up-tab-count-green">{pendingCount}</span>}
-        </button>
-      </div>
+      {/* A manager has one section: signup requests and every account write stay admin-only. */}
+      {isAdmin && (
+        <div className="up-tabs" role="tablist" aria-label="أقسام المستخدمين">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'directory'}
+            className={`up-tab${tab === 'directory' ? ' is-active' : ''}`}
+            onClick={() => setTab('directory')}
+          >
+            <Icon name="users" />
+            دليل المستخدمين <span className="up-tab-count">{counts.ALL}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'requests'}
+            className={`up-tab${tab === 'requests' ? ' is-active' : ''}`}
+            onClick={() => setTab('requests')}
+          >
+            <Icon name="plus-user" />
+            الطلبات
+            {pendingCount > 0 && (
+              <span className="up-tab-count up-tab-count-green">{pendingCount}</span>
+            )}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div className="dashboard-error" role="alert">
@@ -543,9 +589,9 @@ export default function UsersPage() {
       )}
 
       {tab === 'directory' ? (
-        <section className="course-panel" aria-label="User directory">
+        <section className="course-panel" aria-label="دليل المستخدمين">
           <div className="course-toolbar">
-            <div className="course-filters" role="group" aria-label="Filter users by status">
+            <div className="course-filters" role="group" aria-label="تصفية المستخدمين حسب الحالة">
               {STATUS_FILTERS.map((filter) => {
                 const selected = statusFilter === filter.value;
                 return (
@@ -565,13 +611,16 @@ export default function UsersPage() {
               })}
             </div>
             <div className="course-toolbar-actions">
-              <label className="course-search" htmlFor="userSearch">
+              <label className="course-search" htmlFor="directorySearch">
                 <Icon name="search" />
                 <input
-                  id="userSearch"
+                  id="directorySearch"
+                  name="directorySearch"
                   type="search"
-                  placeholder="Search name or phone..."
+                  dir="auto"
+                  placeholder="ابحث بالاسم أو رقم الهاتف..."
                   autoComplete="off"
+                  spellCheck={false}
                   maxLength={120}
                   value={searchInput}
                   onChange={(event) => setSearchInput(event.target.value)}
@@ -582,15 +631,15 @@ export default function UsersPage() {
 
           <div className="course-table" aria-live="polite">
             <div className="up-table-head" aria-hidden="true">
-              <span>User</span>
-              <span>Branch</span>
-              <span>Job</span>
-              <span>Status</span>
-              <span className="up-heading-end">Actions</span>
+              <span>المستخدم</span>
+              <span>الفرع</span>
+              <span>الوظيفة</span>
+              <span>الحالة</span>
+              <span className="up-heading-end">الإجراءات</span>
             </div>
 
             {loading ? (
-              <div className="requests-loading">Loading users…</div>
+              <div className="requests-loading">جارٍ تحميل المستخدمين…</div>
             ) : rows.length > 0 ? (
               <div className="up-rows">
                 {rows.map((student, index) => {
@@ -599,34 +648,46 @@ export default function UsersPage() {
                     <article key={student.id} className="up-row">
                       <div className="up-person">
                         <span className={`request-avatar ${AVATAR_TONES[index % AVATAR_TONES.length]}`}>
-                          {initials(student.name)}
+                          <bdi dir="auto">{initials(student.name)}</bdi>
                         </span>
                         <div className="up-person-copy">
-                          <strong>{student.name}</strong>
-                          <span>{student.phone}</span>
+                          <strong><bdi dir="auto">{student.name}</bdi></strong>
+                          <span>
+                            <bdi dir="ltr">{student.phone}</bdi>
+                            {student.role === 'MANAGER' && (
+                              <em className="up-role-tag">مدير الفرع</em>
+                            )}
+                          </span>
                         </div>
                       </div>
                       <div className="up-cell up-branch">
                         <Icon name="shield" />
-                        <span>{student.branch?.name ?? '—'}</span>
+                        <span><bdi dir="auto">{student.branch?.name ?? '—'}</bdi></span>
                       </div>
                       <div className="up-cell up-job">
                         <Icon name="user" />
-                        <span>{student.job?.name ?? '—'}</span>
+                        <span><bdi dir="auto">{student.job?.name ?? '—'}</bdi></span>
                       </div>
                       <div className="up-status-cell">
                         <span className={`up-status up-status-${status.tone}`}>{status.label}</span>
                       </div>
                       <div className="up-actions">
+                        <Link
+                          className="course-action action-profile"
+                          to={`/users/${student.id}/profile`}
+                        >
+                          <Icon name="activity" />
+                          <span>الإحصائيات</span>
+                        </Link>
                         <button
                           type="button"
                           className="course-action action-review"
                           onClick={() => void openDetail(student.id)}
                         >
                           <Icon name="eye" />
-                          <span>View</span>
+                          <span>عرض</span>
                         </button>
-                        {student.status !== 'ACTIVE' && (
+                        {isAdmin && student.status !== 'ACTIVE' && (
                           <button
                             type="button"
                             className="course-action action-accept"
@@ -634,7 +695,7 @@ export default function UsersPage() {
                             onClick={() => void activateStudent(student.id)}
                           >
                             <Icon name="check" />
-                            <span>Activate</span>
+                            <span>تفعيل</span>
                           </button>
                         )}
                       </div>
@@ -647,10 +708,10 @@ export default function UsersPage() {
                 <span className="empty-state-icon">
                   <Icon name="search" />
                 </span>
-                <strong>No users found</strong>
-                <p>Try a different name, phone number, or status filter.</p>
+                <strong>لم يتم العثور على مستخدمين</strong>
+                <p>جرّب اسمًا أو رقم هاتف أو تصفية حالة مختلفة.</p>
                 <button type="button" className="clear-filters-button" onClick={clearFilters}>
-                  Clear search and filters
+                  مسح البحث والتصفية
                 </button>
               </div>
             )}
@@ -658,15 +719,15 @@ export default function UsersPage() {
             <footer className="course-table-footer">
               <span>
                 {total === 0
-                  ? 'No users match your search'
-                  : `Showing ${start + 1}–${Math.min(start + PAGE_SIZE, total)} of ${total} user${total === 1 ? '' : 's'}`}
+                  ? 'لا يوجد مستخدمون يطابقون بحثك'
+                  : <>عرض <bdi dir="ltr">{start + 1}–{Math.min(start + PAGE_SIZE, total)}</bdi> من إجمالي المستخدمين: {total}</>}
               </span>
               {total > 0 && (
-                <nav className="pagination" aria-label="User list pages">
+                <nav className="pagination" aria-label="صفحات قائمة المستخدمين">
                   <button
                     type="button"
                     className="page-control"
-                    aria-label="Previous page"
+                    aria-label="الصفحة السابقة"
                     disabled={page <= 1}
                     onClick={() => setPage((current) => Math.max(1, current - 1))}
                   >
@@ -688,7 +749,7 @@ export default function UsersPage() {
                   <button
                     type="button"
                     className="page-control"
-                    aria-label="Next page"
+                    aria-label="الصفحة التالية"
                     disabled={page >= pageCount}
                     onClick={() => setPage((current) => Math.min(pageCount, current + 1))}
                   >
@@ -700,9 +761,9 @@ export default function UsersPage() {
           </div>
         </section>
       ) : (
-        <section className="course-panel" aria-label="Account requests">
+        <section className="course-panel" aria-label="طلبات الحسابات">
           <div className="course-toolbar">
-            <div className="course-filters" role="group" aria-label="Filter requests by status">
+            <div className="course-filters" role="group" aria-label="تصفية الطلبات حسب الحالة">
               {REQUEST_STATUSES.map((value) => {
                 const selected = reqStatus === value;
                 return (
@@ -724,20 +785,20 @@ export default function UsersPage() {
           </div>
 
           {reqLoading ? (
-            <div className="requests-loading">Loading requests…</div>
+            <div className="requests-loading">جارٍ تحميل الطلبات…</div>
           ) : requests.length > 0 ? (
             <div className="request-list" aria-live="polite">
               {requests.map((request, index) => (
                 <article className="request-row" key={request.id}>
                   <div className={`request-avatar ${AVATAR_TONES[index % AVATAR_TONES.length]}`}>
-                    {initials(request.name)}
+                    <bdi dir="auto">{initials(request.name)}</bdi>
                   </div>
                   <div className="request-person">
-                    <strong>{request.name}</strong>
+                    <strong><bdi dir="auto">{request.name}</bdi></strong>
                     <span>
-                      {request.job?.name ?? '—'} <i>·</i> {request.branch?.name ?? '—'}
+                      <bdi dir="auto">{request.job?.name ?? '—'}</bdi> <i>·</i> <bdi dir="auto">{request.branch?.name ?? '—'}</bdi>
                     </span>
-                    <small>Requested {formatTimestamp(request.requestedAt)}</small>
+                    <small>تاريخ الطلب: {formatTimestamp(request.requestedAt)}</small>
                   </div>
                   <span className={`up-status up-status-${REQUEST_STATUS_META[request.status].tone}`}>
                     {REQUEST_STATUS_META[request.status].label}
@@ -749,7 +810,7 @@ export default function UsersPage() {
                       onClick={() => openRequest(request)}
                     >
                       <Icon name="eye" />
-                      View
+                      عرض
                     </button>
                     {request.status === 'PENDING_APPROVAL' && (
                       <button
@@ -759,7 +820,7 @@ export default function UsersPage() {
                         onClick={() => void approveRequest(request)}
                       >
                         <Icon name="check" />
-                        Accept
+                        قبول
                       </button>
                     )}
                   </div>
@@ -771,23 +832,23 @@ export default function UsersPage() {
               <span className="empty-icon">
                 <Icon name="check" />
               </span>
-              <strong>Nothing here</strong>
-              <p>There are no requests with this status.</p>
+              <strong>لا توجد طلبات</strong>
+              <p>لا توجد طلبات بهذه الحالة.</p>
             </div>
           )}
 
           <footer className="course-table-footer">
             <span>
               {reqTotal === 0
-                ? 'No requests to show'
-                : `Showing ${(reqPage - 1) * PAGE_SIZE + 1}–${Math.min(reqPage * PAGE_SIZE, reqTotal)} of ${reqTotal} request${reqTotal === 1 ? '' : 's'}`}
+                ? 'لا توجد طلبات لعرضها'
+                : <>عرض <bdi dir="ltr">{(reqPage - 1) * PAGE_SIZE + 1}–{Math.min(reqPage * PAGE_SIZE, reqTotal)}</bdi> من إجمالي الطلبات: {reqTotal}</>}
             </span>
             {reqTotal > 0 && (
-              <nav className="pagination" aria-label="Request list pages">
+              <nav className="pagination" aria-label="صفحات قائمة الطلبات">
                 <button
                   type="button"
                   className="page-control"
-                  aria-label="Previous page"
+                  aria-label="الصفحة السابقة"
                   disabled={reqPage <= 1}
                   onClick={() => setReqPage((current) => Math.max(1, current - 1))}
                 >
@@ -809,7 +870,7 @@ export default function UsersPage() {
                 <button
                   type="button"
                   className="page-control"
-                  aria-label="Next page"
+                  aria-label="الصفحة التالية"
                   disabled={reqPage >= reqPageCount}
                   onClick={() => setReqPage((current) => Math.min(reqPageCount, current + 1))}
                 >
@@ -822,9 +883,9 @@ export default function UsersPage() {
       )}
 
       <footer className="page-footer">
-        <span>Pharmacy Learning Portal</span>
+        <span>بوابة التعلُّم الصيدلي</span>
         <span>
-          <i /> Access is approved, never assumed
+          <i /> الوصول بموافقة، وليس تلقائيًا
         </span>
       </footer>
 
@@ -844,7 +905,7 @@ export default function UsersPage() {
           <button
             type="button"
             className="icon-button"
-            aria-label="Close"
+            aria-label="إغلاق"
             onClick={closeDetail}
           >
             <Icon name="close" />
@@ -852,87 +913,115 @@ export default function UsersPage() {
         </div>
         <div className="dialog-content">
           {detailLoading || !detail ? (
-            <div className="requests-loading">Loading user…</div>
+            <div className="requests-loading">جارٍ تحميل بيانات المستخدم…</div>
           ) : (
             <>
               <div className="dialog-user">
-                <span className="request-avatar avatar-peach">{initials(detail.name)}</span>
+                <span className="request-avatar avatar-peach"><bdi dir="auto">{initials(detail.name)}</bdi></span>
                 <div>
-                  <strong>{detail.name}</strong>
+                  <strong><bdi dir="auto">{detail.name}</bdi></strong>
+                  {detail.role === 'MANAGER' && (
+                    <span className="up-role-tag">مدير الفرع</span>
+                  )}
                 </div>
               </div>
 
               <dl className="detail-grid">
                 <div>
-                  <dt>Phone</dt>
-                  <dd>{detail.phone}</dd>
+                  <dt>الهاتف</dt>
+                  <dd><bdi dir="ltr">{detail.phone}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Email</dt>
-                  <dd>{detail.email ?? '—'}</dd>
+                  <dt>البريد الإلكتروني</dt>
+                  <dd><bdi dir="ltr">{detail.email ?? '—'}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Branch</dt>
-                  <dd>{detail.branch?.name ?? '—'}</dd>
+                  <dt>الفرع</dt>
+                  <dd><bdi dir="auto">{detail.branch?.name ?? '—'}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Job</dt>
-                  <dd>{detail.job?.name ?? '—'}</dd>
+                  <dt>الوظيفة</dt>
+                  <dd><bdi dir="auto">{detail.job?.name ?? '—'}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Join Date</dt>
+                  <dt>تاريخ الانضمام</dt>
                   <dd>{formatDate(detail.createdAt)}</dd>
                 </div>
               </dl>
 
               <div className="dialog-user-contact">
-                <WhatsAppButton phoneNumber={detail.phone} label="Contact on WhatsApp" />
+                <WhatsAppButton phoneNumber={detail.phone} label="تواصل عبر واتساب" />
               </div>
 
-              {/* Email and password management buttons */}
-              <div className="dialog-user-actions">
-                {!detail.email && (
+              <Link
+                className="button button-outline dialog-profile-link"
+                to={`/users/${detail.id}/profile`}
+                onClick={closeDetail}
+              >
+                <Icon name="activity" />
+                الملف الإحصائي
+              </Link>
+
+              {/* Email, password and role management stay administrator-only. */}
+              {isAdmin && (
+                <div className="dialog-user-actions">
+                  {!detail.email && (
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      onClick={openEmailDialog}
+                    >
+                      <Icon name="mail" />
+                      إضافة بريد إلكتروني
+                    </button>
+                  )}
+                  {detail.email && (
+                    <button
+                      type="button"
+                      className="button button-outline"
+                      onClick={openEmailDialog}
+                    >
+                      <Icon name="edit" />
+                      تغيير البريد الإلكتروني
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="button button-outline"
-                    onClick={openEmailDialog}
+                    onClick={openPasswordDialog}
                   >
-                    <Icon name="mail" />
-                    Add email
+                    <Icon name="lock" />
+                    إعادة تعيين كلمة المرور
                   </button>
-                )}
-                {detail.email && (
                   <button
                     type="button"
                     className="button button-outline"
-                    onClick={openEmailDialog}
+                    disabled={busyId === detail.id}
+                    onClick={() =>
+                      void setLearnerRole(
+                        detail,
+                        detail.role === 'MANAGER' ? 'STUDENT' : 'MANAGER',
+                      )
+                    }
                   >
-                    <Icon name="edit" />
-                    Change email
+                    <Icon name="shield" />
+                    {detail.role === 'MANAGER' ? 'تعيين كمتدرّب' : 'تعيين كمدير الفرع'}
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="button button-outline"
-                  onClick={openPasswordDialog}
-                >
-                  <Icon name="lock" />
-                  Reset password
-                </button>
-              </div>
+                </div>
+              )}
 
               {confirmDelete && (
                 <p className="sp-replace-warning">
                   <Icon name="close" />
-                  Removing this user is permanent and will fail if they still have training
-                  history. Deactivate instead when in doubt.
+                  حذف هذا المستخدم نهائي، ولن يتم إذا كان لديه سجل تدريب.
+                  عند الشك، عطّل الحساب بدلًا من حذفه.
                 </p>
               )}
             </>
           )}
         </div>
         <div className="dialog-actions">
-          {detail && detail.status !== 'ACTIVE' && (
+          {isAdmin && detail && detail.status !== 'ACTIVE' && (
             <button
               type="button"
               className="button button-accept"
@@ -940,20 +1029,21 @@ export default function UsersPage() {
               onClick={() => void activateStudent(detail.id)}
             >
               <Icon name="check" />
-              Activate
+              تفعيل
             </button>
           )}
-          {detail && (
+          {isAdmin && detail && (
             <button
               type="button"
               className="button button-promote"
               onClick={openPromote}
             >
               <Icon name="shield" />
-              Promote
+              ترقية
             </button>
           )}
-          {detail &&
+          {isAdmin &&
+            detail &&
             (confirmDelete ? (
               <button
                 type="button"
@@ -962,7 +1052,7 @@ export default function UsersPage() {
                 onClick={() => void removeStudent(detail.id)}
               >
                 <Icon name="trash" />
-                Confirm removal
+                تأكيد الحذف
               </button>
             ) : (
               <button
@@ -971,11 +1061,11 @@ export default function UsersPage() {
                 onClick={() => setConfirmDelete(true)}
               >
                 <Icon name="trash" />
-                Remove
+                حذف
               </button>
             ))}
           <button type="button" className="button button-outline" onClick={closeDetail}>
-            Close
+            إغلاق
           </button>
         </div>
       </dialog>
@@ -985,29 +1075,29 @@ export default function UsersPage() {
           <div className="dialog-mark promote-mark">
             <Icon name="shield" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closePromote}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closePromote}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">PROMOTE TO ADMIN</div>
-          <h2>Give admin access</h2>
+          <div className="dialog-eyebrow">الترقية إلى مدير النظام</div>
+          <h2>منح صلاحيات مدير النظام</h2>
           <p className="dialog-intro">
             {detail
-              ? `${detail.name} will become an administrator. Admins sign in with an email address, so choose one for this account.`
-              : 'Choose an email address for this administrator.'}
+              ? <>سيصبح <bdi dir="auto">{detail.name}</bdi> مدير النظام. يستخدم مديرو النظام البريد الإلكتروني لتسجيل الدخول، لذا اختر بريدًا لهذا الحساب.</>
+              : 'اختر بريدًا إلكترونيًا لمدير النظام.'}
           </p>
           <label className="promote-field" htmlFor="promoteEmail">
-            <span>Administrator email</span>
+            <span>البريد الإلكتروني لمدير النظام</span>
             <span className="promote-input">
               <Icon name="mail" />
               <input
                 id="promoteEmail"
-                type="email"
+                type="email" dir="ltr"
                 inputMode="email"
                 autoComplete="off"
                 maxLength={254}
-                placeholder="name@example.com"
+                placeholder="البريد الإلكتروني لمدير النظام"
                 value={promoteEmail}
                 onChange={(event) => {
                   setPromoteEmail(event.target.value);
@@ -1030,13 +1120,13 @@ export default function UsersPage() {
           )}
           <p className="dialog-note">
             <Icon name="shield" />
-            The account becomes active with administrator access to courses, users and requests.
-            Any training history is kept.
+            يصبح الحساب نشطًا بصلاحيات مدير النظام للوصول إلى الكورسات والمستخدمين والطلبات.
+            يتم الاحتفاظ بسجل التدريب.
           </p>
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closePromote}>
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -1045,7 +1135,7 @@ export default function UsersPage() {
             onClick={() => void submitPromote()}
           >
             <Icon name="shield" />
-            Promote to admin
+            ترقية إلى مدير النظام
           </button>
         </div>
       </dialog>
@@ -1055,21 +1145,21 @@ export default function UsersPage() {
           <div className="dialog-mark">
             <Icon name="plus-user" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closeRequest}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closeRequest}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">ACCOUNT REQUEST</div>
-          <h2>Review request</h2>
+          <div className="dialog-eyebrow">طلب حساب</div>
+          <h2>مراجعة الطلب</h2>
           {requestDialog && (
             <>
               <div className="dialog-user">
-                <span className="request-avatar avatar-sage">{initials(requestDialog.name)}</span>
+                <span className="request-avatar avatar-sage"><bdi dir="auto">{initials(requestDialog.name)}</bdi></span>
                 <div>
-                  <strong>{requestDialog.name}</strong>
+                  <strong><bdi dir="auto">{requestDialog.name}</bdi></strong>
                   <span>
-                    {requestDialog.job?.name ?? '—'} · {requestDialog.branch?.name ?? '—'}
+                    <bdi dir="auto">{requestDialog.job?.name ?? '—'}</bdi> · <bdi dir="auto">{requestDialog.branch?.name ?? '—'}</bdi>
                   </span>
                 </div>
                 <span
@@ -1080,37 +1170,37 @@ export default function UsersPage() {
               </div>
               <dl className="detail-grid">
                 <div>
-                  <dt>Phone</dt>
-                  <dd>{requestDialog.phone}</dd>
+                  <dt>الهاتف</dt>
+                  <dd><bdi dir="ltr">{requestDialog.phone}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Gender</dt>
+                  <dt>الجنس</dt>
                   <dd>{genderLabel(requestDialog.gender)}</dd>
                 </div>
                 <div>
-                  <dt>Branch</dt>
-                  <dd>{requestDialog.branch?.name ?? '—'}</dd>
+                  <dt>الفرع</dt>
+                  <dd><bdi dir="auto">{requestDialog.branch?.name ?? '—'}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Job</dt>
-                  <dd>{requestDialog.job?.name ?? '—'}</dd>
+                  <dt>الوظيفة</dt>
+                  <dd><bdi dir="auto">{requestDialog.job?.name ?? '—'}</bdi></dd>
                 </div>
                 <div>
-                  <dt>Requested</dt>
+                  <dt>تاريخ الطلب</dt>
                   <dd>{formatTimestamp(requestDialog.requestedAt)}</dd>
                 </div>
               </dl>
               {requestDialog.status === 'PENDING_APPROVAL' ? (
                 <p className="dialog-note">
                   <Icon name="shield" />
-                  Accepting creates the student account with the password chosen at signup, so the
-                  user can sign in right away.
+                  يؤدي القبول إلى إنشاء حساب المتدرّب بكلمة المرور التي اختارها عند التسجيل،
+                  ليتمكّن من تسجيل الدخول فورًا.
                 </p>
               ) : (
                 <p className="dialog-note">
                   <Icon name="clock" />
-                  This request is {REQUEST_STATUS_META[requestDialog.status].label.toLowerCase()}.
-                  Only pending requests can be approved.
+                  حالة الطلب: {REQUEST_STATUS_META[requestDialog.status].label.toLowerCase()}.
+                  يمكن الموافقة فقط على الطلبات التي تنتظر الموافقة.
                 </p>
               )}
             </>
@@ -1118,7 +1208,7 @@ export default function UsersPage() {
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeRequest}>
-            Close
+            إغلاق
           </button>
           {requestDialog?.status === 'PENDING_APPROVAL' && (
             <button
@@ -1128,7 +1218,7 @@ export default function UsersPage() {
               onClick={() => void approveRequest(requestDialog)}
             >
               <Icon name="check" />
-              Accept account
+              قبول الحساب
             </button>
           )}
         </div>
@@ -1142,26 +1232,26 @@ export default function UsersPage() {
           <div className="dialog-mark">
             <Icon name="mail" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closeEmailDialog}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closeEmailDialog}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">EMAIL MANAGEMENT</div>
-          <h2>{emailDialogName ? (emailWasSet ? 'Change email' : 'Add email') : 'Manage email'}</h2>
+          <div className="dialog-eyebrow">إدارة البريد الإلكتروني</div>
+          <h2>{emailDialogName ? (emailWasSet ? 'تغيير البريد الإلكتروني' : 'إضافة بريد إلكتروني') : 'إدارة البريد الإلكتروني'}</h2>
           <p className="dialog-note">
             {emailWasSet
-              ? `Update the email address for ${emailDialogName}.`
-              : `Add an email address for ${emailDialogName} so they can receive notifications.`}
+              ? <>تحديث البريد الإلكتروني للمستخدم <bdi dir="auto">{emailDialogName}</bdi>.</>
+              : <>إضافة بريد إلكتروني للمستخدم <bdi dir="auto">{emailDialogName}</bdi> لتلقّي الإشعارات.</>}
           </p>
           <div className="form-field">
-            <label htmlFor="user-email">Email address</label>
+            <label htmlFor="user-email">البريد الإلكتروني</label>
             <input
               id="user-email"
-              type="email"
+              type="email" dir="ltr"
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
-              placeholder="user@example.com"
+              placeholder="البريد الإلكتروني للمستخدم"
             />
           </div>
           {emailError && (
@@ -1173,7 +1263,7 @@ export default function UsersPage() {
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeEmailDialog}>
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -1182,7 +1272,7 @@ export default function UsersPage() {
             onClick={() => void submitEmail()}
           >
             <Icon name="check" />
-            {emailWasSet ? 'Update email' : 'Add email'}
+            {emailWasSet ? 'تحديث البريد الإلكتروني' : 'إضافة بريد إلكتروني'}
           </button>
         </div>
       </dialog>
@@ -1193,37 +1283,37 @@ export default function UsersPage() {
           <div className="dialog-mark">
             <Icon name="lock" />
           </div>
-          <button type="button" className="icon-button" aria-label="Close" onClick={closePasswordDialog}>
+          <button type="button" className="icon-button" aria-label="إغلاق" onClick={closePasswordDialog}>
             <Icon name="close" />
           </button>
         </div>
         <div className="dialog-content">
-          <div className="dialog-eyebrow">PASSWORD RESET</div>
-          <h2>Reset password for {passwordDialogName}</h2>
+          <div className="dialog-eyebrow">إعادة تعيين كلمة المرور</div>
+          <h2>إعادة تعيين كلمة المرور للمستخدم <bdi dir="auto">{passwordDialogName}</bdi></h2>
           <p className="dialog-note">
-            Set a new password for this user. They will need to use this password to sign in.
+            عيّن كلمة مرور جديدة لهذا المستخدم. سيحتاج إليها لتسجيل الدخول.
           </p>
           <div className="form-field">
-            <label htmlFor="user-new-password">New password</label>
+            <label htmlFor="user-new-password">كلمة المرور الجديدة</label>
             <input
               id="user-new-password"
-              type="password"
+              type="password" dir="auto"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Enter new password"
+              placeholder="أدخل كلمة المرور الجديدة"
               minLength={8}
               maxLength={128}
             />
-            <small>Must be at least 8 characters.</small>
+            <small>يجب ألا تقل عن 8 أحرف.</small>
           </div>
           <div className="form-field">
-            <label htmlFor="user-confirm-password">Confirm password</label>
+            <label htmlFor="user-confirm-password">تأكيد كلمة المرور</label>
             <input
               id="user-confirm-password"
-              type="password"
+              type="password" dir="auto"
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="Re-enter new password"
+              placeholder="أعد إدخال كلمة المرور الجديدة"
             />
           </div>
           {passwordError && (
@@ -1235,7 +1325,7 @@ export default function UsersPage() {
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closePasswordDialog}>
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -1244,7 +1334,7 @@ export default function UsersPage() {
             onClick={() => void submitPassword()}
           >
             <Icon name="check" />
-            Reset password
+            إعادة تعيين كلمة المرور
           </button>
         </div>
       </dialog>

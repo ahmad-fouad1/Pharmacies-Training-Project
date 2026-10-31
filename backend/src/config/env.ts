@@ -29,14 +29,10 @@ const schema = z.object({
     .string()
     .default("http://localhost:3000"),
 
-  // Per-attachment cap for submission uploads (base64 JSON); the image count
-  // and the route's JSON body limit are derived from this value.
-  MAX_ATTACHMENT_BYTES: z
-    .coerce
-    .number()
-    .int()
-    .positive()
-    .default(10 * 1024 * 1024),
+  // Root of submission attachment storage. The database only ever holds paths
+  // relative to this directory, so moving the folder alongside the env var is a
+  // complete relocation of every uploaded file.
+  UPLOAD_DIR: z.string().min(1).default("uploads"),
 
   // SMTP / Email configuration
   SMTP_HOST: z
@@ -70,6 +66,19 @@ const schema = z.object({
   FRONTEND_BASE_URL: z
     .string()
     .url(),
+
+  // Web Push (VAPID) configuration
+  VAPID_PUBLIC_KEY: z
+    .string()
+    .min(1),
+
+  VAPID_PRIVATE_KEY: z
+    .string()
+    .min(1),
+
+  VAPID_SUBJECT: z
+    .string()
+    .min(1),
 });
 
 export const env = schema.parse(process.env);

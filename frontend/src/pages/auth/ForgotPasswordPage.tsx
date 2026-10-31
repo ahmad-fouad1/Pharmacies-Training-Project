@@ -18,10 +18,10 @@ export default function ForgotPasswordPage() {
     setError('');
     setMessage('');
     try {
-      const result = await api.forgotPassword(email.trim());
-      setMessage(result.message);
+      await api.forgotPassword(email.trim());
+      setMessage('إذا كان هناك حساب نشط بهذا البريد الإلكتروني، فستصلك رسالة تحتوي على رابط إعادة تعيين كلمة المرور.');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to request a password reset.');
+      setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
     } finally {
       setBusy(false);
     }
@@ -32,26 +32,26 @@ export default function ForgotPasswordPage() {
       <section className="auth-panel">
         <div className="auth-card">
           <Link className="auth-back" to="/login">
-            <Icon name="arrow" /> Back to sign in
+            <Icon name="arrow" /> رجوع إلى تسجيل الدخول
           </Link>
 
           <div className="auth-brand">
-            <img className="auth-logo" src={logo} alt="صيدليات الأسرة pharmacy logo" />
+            <img className="auth-logo" src={logo} alt="شعار صيدليات الأسرة" />
             <div className="auth-brand-copy">
-              <strong>Pharmacy Learning Portal</strong>
-              <span>ACCOUNT RECOVERY</span>
+              <strong>بوابة التعلُّم — صيدليات الأسرة</strong>
+              <span>استعادة الحساب</span>
             </div>
           </div>
 
           <div className="auth-eyebrow">
-            <span className="eyebrow-line" /> RESET YOUR PASSWORD
+            <span className="eyebrow-line" /> إعادة تعيين كلمة المرور
           </div>
           <h1>
-            Forgot your password<span className="title-period">?</span>
+            نسيت كلمة المرور<span className="title-period">؟</span>
           </h1>
           <p className="auth-intro">
-            Enter your email and we’ll send a password reset link if an active account
-            exists.
+            أدخل بريدك الإلكتروني وسنرسل رابط إعادة تعيين كلمة المرور إذا كان هناك حساب
+            نشط.
           </p>
 
           {message && (
@@ -69,13 +69,14 @@ export default function ForgotPasswordPage() {
 
           <form className="auth-form" onSubmit={submit}>
             <div className="form-field">
-              <label htmlFor="reset-email">Email address</label>
+              <label htmlFor="reset-email">البريد الإلكتروني</label>
               <div className="input-wrap">
                 <Icon name="mail" />
                 <input
                   id="reset-email"
                   name="email"
                   type="email"
+                  dir="auto"
                   autoComplete="email"
                   placeholder="you@pharmacy.com"
                   value={email}
@@ -86,7 +87,7 @@ export default function ForgotPasswordPage() {
             </div>
 
             <button className="auth-submit" type="submit" disabled={busy}>
-              {busy ? 'Sending…' : 'Send reset link'} <Icon name="arrow" />
+              {busy ? 'جارٍ الإرسال…' : 'إرسال رابط إعادة التعيين'} <Icon name="arrow" />
             </button>
           </form>
         </div>

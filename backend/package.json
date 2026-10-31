@@ -10,6 +10,10 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",
     "prisma:seed": "tsx prisma/seed.ts",
+    "prisma:seed:reference": "tsx prisma/seed-reference-data.ts",
+    "storage:reconcile": "tsx scripts/storage-reconcile.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "test:db": "tsx scripts/provision-test-db.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "studio": "prisma studio",
     "postinstall": "prisma generate"
@@ -23,15 +27,21 @@
     "express-rate-limit": "^8.1.0",
     "helmet": "^8.1.0",
     "jsonwebtoken": "^9.0.2",
+    "multer": "^2.5.0",
+    "node-cron": "^4.6.0",
     "nodemailer": "^10.0.10",
+    "web-push": "^3.6.7",
     "zod": "^4.1.5"
   },
   "devDependencies": {
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.3",
     "@types/jsonwebtoken": "^9.0.10",
+    "@types/multer": "^2.3.0",
     "@types/node": "^24.5.2",
+    "@types/node-cron": "^3.0.11",
     "@types/nodemailer": "^8.0.2",
+    "@types/web-push": "^3.6.4",
     "prisma": "^6.16.2",
     "tsx": "^4.19.1",
     "typescript": "^5.9.2"

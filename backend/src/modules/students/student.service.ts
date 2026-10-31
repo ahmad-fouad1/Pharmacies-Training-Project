@@ -3,9 +3,20 @@ import { Prisma } from "@prisma/client";
 import { parseDateOnly, todayUtc } from "../../lib/dates";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
+import { LEARNER_PRISMA_ROLES, isLearnerRole, type ApiRole } from "../../lib/roles";
 import { AppError } from "../../middleware/error";
 import { hashPassword } from "../../lib/password";
-import type { PromoteStudentInput, StudentFilterQuery } from "./student.schemas";
+import type {
+  PromoteStudentInput,
+  StudentFilterQuery,
+  StudentRoleInput,
+} from "./student.schemas";
+
+/** Who may reach the roster: an admin sees every branch, a manager only their own. */
+export interface RosterViewer {
+  role: ApiRole;
+  branchId: string;
+}
 
 export const studentSelect = {
   id: true,
@@ -14,17 +25,17 @@ export const studentSelect = {
   email: true,
   gender: true,
   status: true,
+  /** MANAGER learners are shown as such in the roster and can be switched back. */
+  role: true,
   createdAt: true,
   branch: { select: { id: true, name: true } },
   job: { select: { id: true, name: true } },
 } as const;
 
-const accountSelect = { ...studentSelect, role: true } as const;
-
 const OPEN_STATUSES = ["NOT_STARTED", "IN_PROGRESS"] as const;
 
 export function studentWhere(filter: StudentFilterQuery): Prisma.UserWhereInput {
-  const where: Prisma.UserWhereInput = { role: "STUDENT" };
+  const where: Prisma.UserWhereInput = { role: { in: [...LEARNER_PRISMA_ROLES] } };
 
   if (filter.search) {
     where.OR = [
@@ -40,8 +51,13 @@ export function studentWhere(filter: StudentFilterQuery): Prisma.UserWhereInput 
   return where;
 }
 
-export async function listStudents(filter: StudentFilterQuery) {
+export async function listStudents(
+  filter: StudentFilterQuery,
+  viewer: RosterViewer,
+) {
   const where = studentWhere(filter);
+  // A manager's roster is their branch; a branchId in the query never widens it.
+  if (viewer.role === "MANAGER") where.branchId = viewer.branchId;
 
   const [total, students] = await Promise.all([
     prisma.user.count({ where }),
@@ -59,7 +75,7 @@ export async function listStudents(filter: StudentFilterQuery) {
 
 export async function activateStudent(id: string) {
   const student = await prisma.user.findUnique({
-    where: { id, role: "STUDENT" },
+    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
     select: { ...studentSelect, status: true },
   });
   if (!student) {
@@ -124,13 +140,47 @@ export async function promoteStudent(id: string, input: PromoteStudentInput) {
   return prisma.user.update({
     where: { id },
     data: { role: "ADMIN", status: "ACTIVE", email: input.email },
-    select: accountSelect,
+    select: studentSelect,
+  });
+}
+
+/**
+ * Move a learner between the student and branch-manager roles. Administrator
+ * accounts are out of scope here: they are appointed by `promoteStudent`, and
+ * keeping demotion out of this endpoint means one click cannot remove an admin.
+ */
+export async function setStudentRole(id: string, role: StudentRoleInput["role"]) {
+  const target = await prisma.user.findUnique({
+    where: { id },
+    select: { id: true, role: true },
+  });
+
+  if (!target) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  if (target.role === "ADMIN") {
+    throw new AppError(
+      409,
+      "USER_IS_ADMIN",
+      "Administrator accounts cannot be changed through this endpoint.",
+    );
+  }
+
+  return prisma.user.update({
+    where: { id },
+    data: { role },
+    select: studentSelect,
   });
 }
 
 export async function deleteStudent(id: string) {
   const student = await prisma.user.findUnique({
-    where: { id, role: "STUDENT" },
+    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
     select: { id: true, name: true },
   });
   if (!student) {
@@ -168,12 +218,13 @@ export async function deleteStudent(id: string) {
   await prisma.user.delete({ where: { id } });
 }
 
-export async function getStudentById(id: string) {
+export async function getStudentById(id: string, viewer: RosterViewer) {
   const student = await prisma.user.findUnique({
-    where: { id, role: "STUDENT" },
-    select: studentSelect,
+    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    select: { ...studentSelect, branchId: true },
   });
-  if (!student) {
+  // An id outside a manager's branch reads as missing, the same as a typo.
+  if (!student || (viewer.role === "MANAGER" && student.branchId !== viewer.branchId)) {
     throw new AppError(
       404,
       "STUDENT_NOT_FOUND",
@@ -213,7 +264,7 @@ export async function getStudentById(id: string) {
     NOT_STARTED: 0,
     IN_PROGRESS: 0,
     COMPLETED: 0,
-    CANCELLED: 0,
+    HIDDEN: 0,
   };
   for (const row of statusRows) byStatus[row.status] = row._count._all;
 
@@ -230,11 +281,11 @@ export async function getStudentById(id: string) {
           byStatus.NOT_STARTED +
           byStatus.IN_PROGRESS +
           byStatus.COMPLETED +
-          byStatus.CANCELLED,
+          byStatus.HIDDEN,
         notStarted: byStatus.NOT_STARTED,
         inProgress: byStatus.IN_PROGRESS,
         completed: byStatus.COMPLETED,
-        cancelled: byStatus.CANCELLED,
+        cancelled: byStatus.HIDDEN,
         overdue: overdueCount,
       },
       submissions: { total: submissionTotal, pendingReview },
@@ -255,8 +306,8 @@ export async function updateStudentEmail(studentId: string, email: string) {
     throw new AppError(404, "STUDENT_NOT_FOUND", "The student was not found.");
   }
 
-  if (student.role !== "STUDENT") {
-    throw new AppError(400, "INVALID_ROLE", "Can only update email for student accounts.");
+  if (!isLearnerRole(student.role)) {
+    throw new AppError(400, "INVALID_ROLE", "Can only update email for learner accounts.");
   }
 
   // Check if email is already in use
@@ -294,9 +345,9 @@ export async function updateStudentEmail(studentId: string, email: string) {
 }
 
 /**
- * Admin password reset - sets a new password for a STUDENT account without
- * requiring a token. Administrators must use the emailed reset flow instead,
- * so one admin cannot silently take over a peer account.
+ * Admin password reset - sets a new password for a learner account (student or
+ * branch manager) without requiring a token. Administrators must use the emailed
+ * reset flow instead, so one admin cannot silently take over a peer account.
  */
 export async function adminResetPassword(userId: string, newPassword: string) {
   if (newPassword.length < 8 || newPassword.length > 128) {
@@ -316,11 +367,11 @@ export async function adminResetPassword(userId: string, newPassword: string) {
     throw new AppError(404, "USER_NOT_FOUND", "The user was not found.");
   }
 
-  if (user.role !== "STUDENT") {
+  if (!isLearnerRole(user.role)) {
     throw new AppError(
       403,
       "ADMIN_RESET_NOT_ALLOWED",
-      "Passwords can only be reset for student accounts.",
+      "Passwords can only be reset for learner accounts.",
     );
   }
 

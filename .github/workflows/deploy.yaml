@@ -1,0 +1,34 @@
+
+name: Deploy to VPS
+
+on:
+  push:
+    branches:
+      - arabic/branch
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Deploy to VPS
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.VPS_HOST }}
+          username: ${{ secrets.SSH_USERNAME }}
+          password: ${{ secrets.SSH_PASSWORD }}
+          script: |
+            set -e
+
+            cd /opt/company-training
+
+            echo "Pulling latest code..."
+            git fetch origin arabic/main
+            git reset --hard origin/arabic/main
+
+            echo "Rebuilding and restarting containers..."
+            docker compose -f deploy/docker-compose.prod.yml up -d --build
+
+            echo "Deployment completed!"
+
+            docker compose -f deploy/docker-compose.prod.yml ps

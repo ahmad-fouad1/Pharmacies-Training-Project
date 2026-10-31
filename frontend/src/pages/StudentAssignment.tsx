@@ -2,26 +2,28 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
 import { api } from '../services/api/client';
-import TimedQuestionModal from '../features/courses/TimedQuestionModal';
+import TimedQuestionModal, { MAX_TIMED_ATTEMPTS } from '../features/courses/TimedQuestionModal';
 import { Icon } from '../components/ui/Icons';
 import { useToast } from '../components/ui/Toast';
 import { notifyDataChanged } from '../lib/events';
 import type {
   AssignmentStatus,
+  CompletionEvaluation,
+  SkippingPolicy,
   StudentAssignmentDetail,
   StudentQuestion,
   SubmissionAttachment,
   SubmissionAttachmentInput,
 } from '../types';
 
-const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_SUBMISSION_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
+const SEEK_TOLERANCE_SECONDS = 1;
 
 const STATUS_META: Record<AssignmentStatus, { label: string; tone: string }> = {
-  NOT_STARTED: { label: 'Not started', tone: 'not-started' },
-  IN_PROGRESS: { label: 'In progress', tone: 'in-progress' },
-  COMPLETED: { label: 'Completed', tone: 'completed' },
-  CANCELLED: { label: 'Cancelled', tone: 'cancelled' },
+  NOT_STARTED: { label: 'لم تبدأ', tone: 'not-started' },
+  IN_PROGRESS: { label: 'قيد التنفيذ', tone: 'in-progress' },
+  COMPLETED: { label: 'مكتملة', tone: 'completed' },
 };
 
 interface UploadDraft {
@@ -29,7 +31,8 @@ interface UploadDraft {
   type: 'IMAGE' | 'VOICE';
   fileName: string;
   mimeType: string;
-  dataBase64: string;
+  /** Held as a Blob so the browser can stream it; no base64 in memory or JSON. */
+  file: Blob;
   durationSeconds?: number;
 }
 
@@ -47,7 +50,7 @@ function parseDateOnly(value: string) {
 }
 
 function formatDate(value: string) {
-  return parseDateOnly(value).toLocaleDateString(undefined, {
+  return parseDateOnly(value).toLocaleDateString('ar-EG-u-nu-latn', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -55,7 +58,7 @@ function formatDate(value: string) {
 }
 
 function formatDateTime(value: string) {
-  return new Date(value).toLocaleString(undefined, {
+  return new Date(value).toLocaleString('ar-EG-u-nu-latn', {
     day: 'numeric',
     month: 'short',
     year: 'numeric',
@@ -70,17 +73,10 @@ function checkpointTime(minutes: number) {
   return `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`;
 }
 
-function readAsBase64(file: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const comma = result.indexOf(',');
-      resolve(comma >= 0 ? result.slice(comma + 1) : '');
-    };
-    reader.onerror = () => reject(new Error('The file could not be read.'));
-    reader.readAsDataURL(file);
-  });
+function formatBytes(bytes: number) {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} ميغابايت`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} كيلوبايت`;
+  return `${bytes} بايت`;
 }
 
 /** Turns a stored lesson link into something the browser can play inline. */
@@ -103,12 +99,10 @@ export default function StudentAssignment() {
 
   const [detail, setDetail] = useState<StudentAssignmentDetail | null>(null);
   const [questions, setQuestions] = useState<StudentQuestion[]>([]);
-  const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const [uploadDrafts, setUploadDrafts] = useState<UploadDraft[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [answerBusy, setAnswerBusy] = useState('');
   const [removingId, setRemovingId] = useState('');
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
@@ -119,30 +113,75 @@ export default function StudentAssignment() {
 
   // Timed question state
   const [activeTimedQuestion, setActiveTimedQuestion] = useState<StudentQuestion | null>(null);
+  const [timedAttempt, setTimedAttempt] = useState(1);
   const [timedAnswerBusy, setTimedAnswerBusy] = useState(false);
   const videoRef = useRef<HTMLVideoElement>(null);
   const youtubePlayerRef = useRef<any>(null);
-  const triggeredCheckpointsRef = useRef<Set<number>>(new Set());
+  const queueRef = useRef<StudentQuestion[]>([]);
+  const shownIdsRef = useRef<Set<string>>(new Set());
+  const attemptsRef = useRef<Map<string, number>>(new Map());
+  const resumeAfterRef = useRef(false);
+
+  // Skipping policy
+  const [skippingPolicy, setSkippingPolicy] = useState<SkippingPolicy>('ALLOWED');
+  const lastKnownTimeRef = useRef<number>(0);
+  const seekRestoringRef = useRef(false);
+  const youtubePlaybackStateRef = useRef<number>(-1); // -1 = unstarted, 0 = ended, 1 = playing, 2 = paused
+  const youtubeLastValidTimeRef = useRef<number>(0);
+  const youtubeExpectedTimeRef = useRef<number>(0);
+  const youtubeMonitoringRef = useRef<number | null>(null);
+
+  // Manual finish
+  const [completion, setCompletion] = useState<CompletionEvaluation | null>(null);
+  const [finishing, setFinishing] = useState(false);
+  const videoEndedPingRef = useRef(false);
 
   const load = useCallback(async (assignmentId: string) => {
     setLoading(true);
     try {
-      const [detailResult, questionResult] = await Promise.all([
+      const [detailResult, questionResult, policyResult] = await Promise.all([
         api.getMyAssignment(assignmentId),
         api.listMyAssignmentQuestions(assignmentId),
+        api.getAssignmentSkippingPolicy(assignmentId),
       ]);
       setDetail(detailResult.assignment);
       setQuestions(questionResult.questions);
+      setSkippingPolicy(policyResult.skipping);
       setError('');
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'This lesson could not be loaded.');
+      setError(err instanceof Error ? err.message : 'تعذّر تحميل هذا الدرس.');
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    if (id) void load(id);
+    if (!id) return;
+    // Switching lessons keeps this component instance alive, so the previous lesson's
+    // queue, lock state and staged files must not carry over into the next one.
+    queueRef.current = [];
+    shownIdsRef.current = new Set();
+    attemptsRef.current = new Map();
+    resumeAfterRef.current = false;
+    videoEndedPingRef.current = false;
+    setActiveTimedQuestion(null);
+    setTimedAttempt(1);
+    setCompletion(null);
+    setUploadDrafts([]);
+    window.clearInterval(timerRef.current);
+    timerRef.current = undefined;
+    recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
+    recorderRef.current = null;
+    setRecording(false);
+    setRecordingSeconds(0);
+    // The old iframe is already gone; nulling lets the next one attach a fresh player.
+    youtubePlayerRef.current = null;
+    youtubePlaybackStateRef.current = -1;
+    youtubeLastValidTimeRef.current = 0;
+    youtubeExpectedTimeRef.current = 0;
+    lastKnownTimeRef.current = 0;
+    seekRestoringRef.current = false;
+    void load(id);
   }, [id, load]);
 
   useEffect(
@@ -153,75 +192,228 @@ export default function StudentAssignment() {
     [],
   );
 
-  const groups = useMemo(() => {
-    const map = new Map<number, StudentQuestion[]>();
-    for (const question of questions) {
-      const list = map.get(question.checkpoint) ?? [];
-      list.push(question);
-      map.set(question.checkpoint, list);
-    }
-    return [...map.entries()].sort((a, b) => a[0] - b[0]);
-  }, [questions]);
-
   const lessonInProgress = detail?.status === 'IN_PROGRESS';
   const lessonVideoUrl = detail?.course.videoUrl ?? null;
+  const lessonKind = lessonVideoUrl ? lessonMedia(lessonVideoUrl).kind : null;
 
-  useEffect(() => {
-    if (!lessonInProgress || !lessonVideoUrl) return;
-    const mediaKind = lessonMedia(lessonVideoUrl).kind;
-
-    const handleTimeUpdate = () => {
-      let currentTime: number | undefined;
-
-      if (mediaKind === 'youtube' && youtubePlayerRef.current) {
+  // A native file is driven through the element; a YouTube embed only answers through the
+  // IFrame API wrapper, so both are hidden behind one position/playback controller.
+  const player = useMemo(() => {
+    if (!lessonKind) return null;
+    const isYoutube = lessonKind === 'youtube';
+    return {
+      position(): number | null {
+        if (!isYoutube) return videoRef.current ? videoRef.current.currentTime : null;
+        const yt = youtubePlayerRef.current;
+        if (!yt || typeof yt.getCurrentTime !== 'function') return null;
         try {
-          currentTime = youtubePlayerRef.current.getCurrentTime();
+          return yt.getCurrentTime() as number;
         } catch {
-          return;
+          return null;
         }
-      } else if (videoRef.current) {
-        currentTime = videoRef.current.currentTime;
-      }
+      },
+      isPlaying(): boolean {
+        if (!isYoutube) {
+          return Boolean(videoRef.current && !videoRef.current.paused && !videoRef.current.ended);
+        }
+        return youtubePlayerRef.current?.getPlayerState?.() === 1;
+      },
+      pause() {
+        if (isYoutube) youtubePlayerRef.current?.pauseVideo?.();
+        else videoRef.current?.pause();
+      },
+      play() {
+        if (isYoutube) youtubePlayerRef.current?.playVideo?.();
+        else void videoRef.current?.play().catch(() => undefined);
+      },
+    };
+  }, [lessonKind]);
 
-      if (currentTime === undefined) return;
+  /**
+   * `seeking` fires after currentTime has already moved, so the baseline can
+   * never be read back from the element — it is the furthest watched position.
+   */
+  const handleVideoSeeking = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || seekRestoringRef.current || skippingPolicy !== 'NOT_ALLOWED') return;
+    if (Math.abs(video.currentTime - lastKnownTimeRef.current) > SEEK_TOLERANCE_SECONDS) {
+      seekRestoringRef.current = true;
+      video.currentTime = lastKnownTimeRef.current;
+    }
+  }, [skippingPolicy]);
 
-      for (const question of questions) {
-        const checkpoint = question.checkpoint;
-        if (triggeredCheckpointsRef.current.has(checkpoint)) continue;
+  const handleVideoSeeked = useCallback(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    if (
+      skippingPolicy === 'NOT_ALLOWED' &&
+      Math.abs(video.currentTime - lastKnownTimeRef.current) > SEEK_TOLERANCE_SECONDS
+    ) {
+      // The browser committed the jump before the reset could intercept it.
+      seekRestoringRef.current = true;
+      video.currentTime = lastKnownTimeRef.current;
+      return;
+    }
+    lastKnownTimeRef.current = video.currentTime;
+    seekRestoringRef.current = false;
+  }, [skippingPolicy]);
 
-        const attemptsKey = `timed-attempts-${id}-${checkpoint}`;
-        const storedAttempts = localStorage.getItem(attemptsKey);
-        const attempts = storedAttempts ? parseInt(storedAttempts, 10) : 0;
-        if (attempts >= 2) {
-          triggeredCheckpointsRef.current.add(checkpoint);
-          continue;
+  const handleVideoTimeUpdate = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || seekRestoringRef.current) return;
+    lastKnownTimeRef.current = video.currentTime;
+  }, []);
+
+  /** Monitor YouTube playback and prevent unauthorized seeking when NOT_ALLOWED. */
+  useEffect(() => {
+    if (skippingPolicy !== 'NOT_ALLOWED' || lessonKind !== 'youtube') return;
+
+    const checkInterval = 500; // Check every 500ms for smoother detection
+    let previousTime = 0;
+    let playbackSpeed = 1;
+
+    const monitorYouTubePlayback = () => {
+      const yt = youtubePlayerRef.current;
+      if (!yt || typeof yt.getCurrentTime !== 'function') return;
+
+      try {
+        const currentTime = yt.getCurrentTime() as number;
+        const playerState = yt.getPlayerState() as number;
+        const duration = yt.getDuration() as number;
+
+        // Track playback state changes
+        if (playerState !== youtubePlaybackStateRef.current) {
+          youtubePlaybackStateRef.current = playerState;
+          
+          // When resuming from pause, reset expected time
+          if (playerState === 1) { // Playing
+            youtubeExpectedTimeRef.current = currentTime;
+          }
         }
 
-        // Checkpoints are stored in MINUTES into the lesson video; currentTime is seconds.
-        // Fire on reaching (not on an exact match) so a missed tick or a seek-forward
-        // still shows the question instead of skipping it forever.
-        if (currentTime >= checkpoint * 60) {
-          triggeredCheckpointsRef.current.add(checkpoint);
-          setActiveTimedQuestion(question);
-          break;
+        // Get current playback speed
+        try {
+          playbackSpeed = yt.getPlaybackRate() as number || 1;
+        } catch {
+          playbackSpeed = 1;
         }
+
+        // Calculate expected time based on elapsed time and playback speed
+        const elapsedSeconds = checkInterval / 1000;
+        const expectedAdvance = elapsedSeconds * playbackSpeed;
+        
+        // Allow 5 second tolerance beyond expected advance
+        const maxAllowedJump = expectedAdvance + 5;
+        
+        // Detect forward seeking attempts
+        const timeDiff = currentTime - previousTime;
+        
+        if (timeDiff > maxAllowedJump && playerState === 1) {
+          // User attempted to skip forward more than allowed
+          const safePosition = previousTime + expectedAdvance;
+          
+          // Ensure we don't go beyond video duration
+          const seekTarget = Math.min(safePosition, duration - 0.1);
+          
+          // Seek back to the last valid position
+          yt.seekTo(seekTarget, true);
+          
+          // Update tracking refs
+          youtubeLastValidTimeRef.current = seekTarget;
+          youtubeExpectedTimeRef.current = seekTarget;
+          previousTime = seekTarget;
+          
+          console.log(`[YouTube Seek Prevention] Blocked forward seek: ${currentTime.toFixed(2)}s → ${seekTarget.toFixed(2)}s`);
+        } else if (timeDiff < -maxAllowedJump && playerState === 1) {
+          // Large backward jump detected (rewind attempt during playback)
+          // Allow rewinding but track it
+          youtubeLastValidTimeRef.current = currentTime;
+          youtubeExpectedTimeRef.current = currentTime;
+          previousTime = currentTime;
+        } else if (Math.abs(timeDiff) <= maxAllowedJump || playerState === 2) {
+          // Normal playback or paused - update tracking
+          if (playerState === 1) { // Playing
+            youtubeLastValidTimeRef.current = currentTime;
+            youtubeExpectedTimeRef.current = currentTime;
+            previousTime = currentTime;
+          } else if (playerState === 2) { // Paused
+            // Don't update previousTime when paused to allow free rewinding
+            youtubeLastValidTimeRef.current = currentTime;
+          }
+        }
+      } catch (error) {
+        // Silently handle errors from YouTube API calls
+        console.warn('[YouTube Monitoring] Error checking playback:', error);
       }
     };
 
-    const video = videoRef.current;
-    if (video && mediaKind === 'file') {
-      video.addEventListener('timeupdate', handleTimeUpdate);
-      return () => video.removeEventListener('timeupdate', handleTimeUpdate);
-    }
+    // Start monitoring
+    youtubeMonitoringRef.current = window.setInterval(monitorYouTubePlayback, checkInterval);
 
-    if (mediaKind === 'youtube') {
-      const interval = window.setInterval(handleTimeUpdate, 1000);
-      return () => window.clearInterval(interval);
+    return () => {
+      if (youtubeMonitoringRef.current !== null) {
+        clearInterval(youtubeMonitoringRef.current);
+        youtubeMonitoringRef.current = null;
+      }
+    };
+  }, [skippingPolicy, lessonKind]);
+
+  const markShown = useCallback((questionId: string) => {
+    shownIdsRef.current = new Set(shownIdsRef.current).add(questionId);
+  }, []);
+
+  // Show the next queued question, or resume the lesson once nothing is pending.
+  const advanceQueue = useCallback(() => {
+    queueRef.current = queueRef.current.slice(1);
+    const next = queueRef.current[0];
+    if (next) {
+      setActiveTimedQuestion(next);
+      setTimedAttempt((attemptsRef.current.get(next.id) ?? 0) + 1);
+      return;
     }
-  }, [id, lessonInProgress, lessonVideoUrl, questions]);
+    setActiveTimedQuestion(null);
+    if (resumeAfterRef.current) {
+      resumeAfterRef.current = false;
+      player?.play();
+    }
+  }, [player]);
+
+  useEffect(() => {
+    if (!lessonInProgress || !player) return;
+
+    const openQueue = (crossed: StudentQuestion[]) => {
+      queueRef.current = crossed;
+      // Auto-resume only when the student was actually watching — never when they had
+      // paused the lesson themselves before the question interrupted them.
+      resumeAfterRef.current = player.isPlaying();
+      player.pause();
+      setActiveTimedQuestion(crossed[0]);
+      setTimedAttempt((attemptsRef.current.get(crossed[0].id) ?? 0) + 1);
+    };
+
+    const tick = () => {
+      if (queueRef.current.length > 0) return;
+      const currentTime = player.position();
+      if (currentTime === null) return;
+
+      // Reaching a checkpoint by playing to it and crossing it by scrubbing are the same
+      // test, so one jump from 2:00 to 8:00 queues the 3, 5 and 7 questions together.
+      const crossed = questions.filter(
+        (question) =>
+          !question.myAnswer &&
+          !shownIdsRef.current.has(question.id) &&
+          currentTime >= question.checkpoint * 60,
+      );
+      if (crossed.length > 0) openQueue(crossed);
+    };
+
+    tick();
+    const interval = window.setInterval(tick, 250);
+    return () => window.clearInterval(interval);
+  }, [lessonInProgress, player, questions]);
 
   if (loading) {
-    return <div className="sp-lesson-state">Loading lesson…</div>;
+    return <div className="sp-lesson-state">جارٍ تحميل الدرس…</div>;
   }
 
   if (error || !detail) {
@@ -230,10 +422,10 @@ export default function StudentAssignment() {
         <span className="empty-state-icon">
           <Icon name="close" />
         </span>
-        <strong>Lesson unavailable</strong>
-        <p>{error || 'This assignment could not be found.'}</p>
+        <strong>الدرس غير متاح</strong>
+        <p dir="auto">{error || 'تعذّر العثور على هذه المهمّة.'}</p>
         <Link className="clear-filters-button" to="/me">
-          Back to my learning
+          العودة إلى تعلُّمي
         </Link>
       </section>
     );
@@ -241,12 +433,18 @@ export default function StudentAssignment() {
 
   const reviewed = detail.submission.status === 'REVIEWED';
   const inProgress = detail.status === 'IN_PROGRESS';
-  const canAnswer = inProgress && !reviewed;
   const canSubmitFiles = inProgress && !reviewed;
   const status = STATUS_META[detail.status];
   const media = detail.course.videoUrl ? lessonMedia(detail.course.videoUrl) : null;
   const canPlayMedia = Boolean(media) && (inProgress || detail.status === 'COMPLETED');
   const existing = detail.submission.attachments;
+  const hasImageUpload = existing.some((attachment) => attachment.type === 'IMAGE');
+  // The 5 MB budget belongs to the whole submission, not to one request, so
+  // already-stored files count against it too.
+  const storedBytes = existing.reduce((total, item) => total + item.fileSizeBytes, 0);
+  const draftBytes = uploadDrafts.reduce((total, item) => total + item.file.size, 0);
+  const usedBytes = storedBytes + draftBytes;
+  const remainingBytes = Math.max(MAX_SUBMISSION_BYTES - usedBytes, 0);
   const progress = detail.progress;
   const progressPct =
     progress.totalQuestions > 0
@@ -254,50 +452,34 @@ export default function StudentAssignment() {
       : 0;
   const due =
     detail.status === 'COMPLETED'
-      ? { text: 'Completed', tone: 'done' }
+      ? { text: 'مكتملة', tone: 'done' }
       : detail.overdue
-        ? { text: `Overdue — was due ${formatDate(detail.dueDate)}`, tone: 'overdue' }
-        : { text: `Due ${formatDate(detail.dueDate)}`, tone: 'normal' };
+        ? { text: `تجاوز الموعد — كان الموعد النهائي ${formatDate(detail.dueDate)}`, tone: 'overdue' }
+        : { text: `الموعد النهائي ${formatDate(detail.dueDate)}`, tone: 'normal' };
 
   const startLesson = async () => {
     try {
       const result = await api.startMyAssignment(detail.id);
       setDetail(result.assignment);
-      show('Lesson started. Good luck!');
+      show('بدأ الدرس. بالتوفيق!');
       notifyDataChanged();
     } catch (err) {
-      show(err instanceof Error ? err.message : 'This lesson could not be started.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر بدء هذا الدرس.', 'error');
     }
   };
 
-  const answerQuestion = async (questionId: string) => {
-    const selected = draftAnswers[questionId];
-    if (!selected) return;
-    setAnswerBusy(questionId);
-    try {
-      const result = await api.answerMyAssignmentQuestion(detail.id, questionId, selected);
-      setQuestions((current) =>
-        current.map((question) =>
-          question.id === questionId ? { ...question, myAnswer: result.myAnswer } : question,
-        ),
+  const addVoiceBlob = (blob: Blob, durationSeconds: number) => {
+    // A new recording replaces the draft one, so only the images held back
+    // reduce the space available to it.
+    const imageBytes = uploadDrafts
+      .filter((item) => item.type === 'IMAGE')
+      .reduce((total, item) => total + item.file.size, 0);
+    if (storedBytes + imageBytes + blob.size > MAX_SUBMISSION_BYTES) {
+      show(
+        `يتجاوز هذا التسجيل الحد الأقصى لحجم التسليم البالغ ${formatBytes(MAX_SUBMISSION_BYTES)} — ` +
+          `المتبقي ${formatBytes(Math.max(MAX_SUBMISSION_BYTES - storedBytes - imageBytes, 0))}.`,
+        'error',
       );
-      setDetail((current) => (current ? { ...current, progress: result.progress } : current));
-      show(result.myAnswer.isCorrect ? 'Correct answer!' : 'Answer saved. Keep going!');
-    } catch (err) {
-      show(err instanceof Error ? err.message : 'That answer could not be saved.', 'error');
-    } finally {
-      setAnswerBusy('');
-    }
-  };
-
-  const addVoiceBlob = async (blob: Blob, durationSeconds: number) => {
-    if (blob.size > MAX_ATTACHMENT_BYTES) {
-      show('That recording is larger than 10 MB.', 'error');
-      return;
-    }
-    const base64 = await readAsBase64(blob);
-    if (!base64) {
-      show('The recording could not be read.', 'error');
       return;
     }
     const mimeType = blob.type || 'audio/webm';
@@ -309,7 +491,7 @@ export default function StudentAssignment() {
         type: 'VOICE',
         fileName: `voice-note.${extension}`,
         mimeType,
-        dataBase64: base64,
+        file: blob,
         durationSeconds: Math.max(1, Math.min(3600, Math.round(durationSeconds))),
       },
     ]);
@@ -317,7 +499,7 @@ export default function StudentAssignment() {
 
   const startRecording = async () => {
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
-      show('Voice recording is not supported in this browser.', 'error');
+      show('التسجيل الصوتي غير مدعوم في هذا المتصفّح.', 'error');
       return;
     }
     try {
@@ -331,7 +513,7 @@ export default function StudentAssignment() {
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
-        void addVoiceBlob(blob, secondsRef.current);
+        addVoiceBlob(blob, secondsRef.current);
       };
       recorder.start();
       secondsRef.current = 0;
@@ -342,7 +524,7 @@ export default function StudentAssignment() {
         setRecordingSeconds(secondsRef.current);
       }, 1000);
     } catch {
-      show('Microphone access was blocked.', 'error');
+      show('تم حظر الوصول إلى الميكروفون.', 'error');
     }
   };
 
@@ -357,33 +539,40 @@ export default function StudentAssignment() {
     }
   };
 
-  const pickImages = async (files: FileList | null) => {
+  const pickImages = (files: FileList | null) => {
     if (!files || files.length === 0) return;
     let room = MAX_IMAGES - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
+    let free = MAX_SUBMISSION_BYTES - usedBytes;
     const accepted: UploadDraft[] = [];
     for (const file of Array.from(files)) {
       if (room <= 0) {
-        show(`You can attach up to ${MAX_IMAGES} images.`, 'error');
+        show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور.`, 'error');
         break;
       }
       if (!file.type.startsWith('image/')) {
-        show(`${file.name} is not an image.`, 'error');
+        show(`الملف \u2068${file.name}\u2069 ليس صورة.`, 'error');
         continue;
       }
       if (file.type.toLowerCase() === 'image/svg+xml') {
-        show('SVG images are not allowed.', 'error');
+        show('الصور المتجهة غير مسموح بها.', 'error');
         continue;
       }
-      if (file.size > MAX_ATTACHMENT_BYTES) {
-        show(`${file.name} is larger than 10 MB.`, 'error');
+      if (file.size > free) {
+        show(
+          `حجم الملف \u2068${file.name}\u2069 (${formatBytes(file.size)}) يتجاوز المساحة المتبقية، وهي ` +
+            `${formatBytes(free)} من الحد الأقصى لحجم التسليم البالغ ${formatBytes(MAX_SUBMISSION_BYTES)}.`,
+          'error',
+        );
         continue;
       }
+      free -= file.size;
+      room -= 1;
       accepted.push({
         id: localId(),
         type: 'IMAGE',
         fileName: file.name,
         mimeType: file.type,
-        dataBase64: await readAsBase64(file),
+        file,
       });
     }
     if (accepted.length > 0) setUploadDrafts((current) => [...current, ...accepted]);
@@ -391,7 +580,7 @@ export default function StudentAssignment() {
 
   const saveSubmission = async () => {
     if (uploadDrafts.length === 0) {
-      show('Add at least one file before submitting.', 'error');
+      show('أضف ملفًا واحدًا على الأقل قبل التسليم.', 'error');
       return;
     }
     setSaving(true);
@@ -401,10 +590,11 @@ export default function StudentAssignment() {
         mimeType: draft.mimeType,
         fileName: draft.fileName,
         ...(draft.durationSeconds ? { durationSeconds: draft.durationSeconds } : {}),
-        dataBase64: draft.dataBase64,
+        file: draft.file,
       }));
       const result = await api.submitMyAssignment(detail.id, payload);
       setUploadDrafts([]);
+      setCompletion(null);
       setDetail((current) =>
         current
           ? {
@@ -419,10 +609,10 @@ export default function StudentAssignment() {
             }
           : current,
       );
-      show('Your work was submitted for review.');
+      show('تم تسليم عملك للمراجعة.');
       notifyDataChanged();
     } catch (err) {
-      show(err instanceof Error ? err.message : 'The submission could not be saved.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حفظ التسليم.', 'error');
     } finally {
       setSaving(false);
     }
@@ -454,89 +644,113 @@ export default function StudentAssignment() {
             }
           : current,
       );
-      show('File removed.');
+      show('تم حذف الملف.');
       notifyDataChanged();
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That file could not be removed.', 'error');
+      show(err instanceof Error ? err.message : 'تعذّر حذف هذا الملف.', 'error');
     } finally {
       setRemovingId('');
     }
   };
 
-  const handleTimedAnswer = async (selectedAnswer: string, timeToAnswer: number) => {
-    if (!activeTimedQuestion || timedAnswerBusy) return;
+  const handleTimedAnswer = async (questionId: string, selectedAnswer: string, timeToAnswer: number) => {
+    // The question is identified by the pop-up that sent this, not by whoever happens to
+    // be at the head of the queue now — an answer and an expiry can land in the same tick.
+    const question = queueRef.current[0];
+    if (!question || question.id !== questionId || timedAnswerBusy) return;
 
     setTimedAnswerBusy(true);
+    const attempt = (attemptsRef.current.get(question.id) ?? 0) + 1;
+    attemptsRef.current.set(question.id, attempt);
     try {
-      // Get attempt count from localStorage
-      const key = `${id}-${activeTimedQuestion.checkpoint}`;
-      const attemptsKey = `timed-attempts-${key}`;
-      const storedAttempts = localStorage.getItem(attemptsKey);
-      const attemptNumber = storedAttempts ? parseInt(storedAttempts, 10) + 1 : 1;
-
-      // Submit answer to backend
       const result = await api.answerMyAssignmentQuestion(
         detail.id,
-        activeTimedQuestion.id,
+        question.id,
         selectedAnswer,
-        attemptNumber,
+        attempt,
         timeToAnswer,
       );
-
-      // Update local state
       setQuestions((current) =>
-        current.map((question) =>
-          question.id === activeTimedQuestion.id
-            ? { ...question, myAnswer: result.myAnswer }
-            : question,
+        current.map((item) =>
+          item.id === question.id ? { ...item, myAnswer: result.myAnswer } : item,
         ),
       );
       setDetail((current) => (current ? { ...current, progress: result.progress } : current));
 
-      // Persist attempt count
-      localStorage.setItem(attemptsKey, String(attemptNumber));
+      if (!result.myAnswer.isCorrect && attempt < MAX_TIMED_ATTEMPTS) {
+        // The queue head stays put, so the modal re-shows this same question with a new clock.
+        setTimedAttempt(attempt + 1);
+        show('إجابة غير صحيحة — تبقّت محاولة واحدة، وقد أُعيد تشغيل المؤقّت.', 'error');
+        return;
+      }
 
-      show(result.myAnswer.isCorrect ? 'Correct answer!' : 'Answer saved. Keep going!');
+      markShown(question.id);
+      show(result.myAnswer.isCorrect ? 'إجابة صحيحة!' : 'تم حفظ الإجابة. واصل التقدّم!');
+      advanceQueue();
     } catch (err) {
-      show(err instanceof Error ? err.message : 'That answer could not be saved.', 'error');
+      // A write that never landed should not have cost an attempt.
+      attemptsRef.current.set(question.id, attempt - 1);
+      show(err instanceof Error ? err.message : 'تعذّر حفظ هذه الإجابة.', 'error');
     } finally {
       setTimedAnswerBusy(false);
-      setActiveTimedQuestion(null);
     }
   };
 
-  const handleTimedTimeout = () => {
-    if (!activeTimedQuestion) return;
+  const handleTimedTimeout = (questionId: string) => {
+    const question = queueRef.current[0];
+    if (!question || question.id !== questionId) return;
 
-    // Increment attempt count in localStorage
-    const key = `${id}-${activeTimedQuestion.checkpoint}`;
-    const attemptsKey = `timed-attempts-${key}`;
-    const storedAttempts = localStorage.getItem(attemptsKey);
-    const attemptNumber = storedAttempts ? parseInt(storedAttempts, 10) + 1 : 1;
-    localStorage.setItem(attemptsKey, String(attemptNumber));
+    markShown(question.id);
+    show('انتهى الوقت — لم يعد بإمكانك الإجابة عن هذا السؤال.', 'error');
+    advanceQueue();
+  };
 
-    show('Time expired — question will appear again on next video play.', 'error');
-    setActiveTimedQuestion(null);
+  // Reported once per visit; the server keeps only the first stamp it ever receives.
+  // A plain function, not a hook: this block sits below the loading/error early returns.
+  const pingVideoEnded = () => {
+    if (!id || videoEndedPingRef.current) return;
+    videoEndedPingRef.current = true;
+    api.markMyAssignmentVideoEnded(id).catch(() => {
+      videoEndedPingRef.current = false;
+    });
+  };
+
+  const finishCourse = async () => {
+    if (!detail || finishing) return;
+    setFinishing(true);
+    try {
+      const result = await api.completeMyAssignment(detail.id);
+      setDetail(result.assignment);
+      setCompletion(result.evaluation);
+      if (result.evaluation?.completed) {
+        show('تم إكمال الكورس. أحسنت!');
+        notifyDataChanged();
+      }
+    } catch (err) {
+      show(err instanceof Error ? err.message : 'تعذّر إنهاء الكورس.', 'error');
+    } finally {
+      setFinishing(false);
+    }
   };
 
   return (
     <>
       <section className="sp-lesson-hero sp-lesson-hero-compact" aria-labelledby="lessonTitle">
         <div className="course-breadcrumb">
-          <Link to="/me">My learning</Link>
+          <Link to="/me">تعلُّمي</Link>
           <Icon name="chevron" />
-          <span>{detail.course.title}</span>
+          <span dir="auto">{detail.course.title}</span>
         </div>
         <div className="sp-lesson-head">
           <div>
             <div className="eyebrow">
-              <span className="eyebrow-line" /> {detail.course.status === 'PUBLISHED' ? 'PUBLISHED LESSON' : 'LESSON'}
+              <span className="eyebrow-line" /> {detail.course.status === 'PUBLISHED' ? 'درس منشور' : 'درس'}
             </div>
-            <h1 id="lessonTitle">
+            <h1 id="lessonTitle" dir="auto">
               {detail.course.title}
               <span className="title-period">.</span>
             </h1>
-            {detail.course.description && <p>{detail.course.description}</p>}
+            {detail.course.description && <p dir="auto">{detail.course.description}</p>}
             <div className="sp-lesson-meta">
               <span className={`sp-status sp-status-${status.tone}`}>{status.label}</span>
               <span className={`sp-due sp-due-${due.tone}`}>
@@ -546,7 +760,7 @@ export default function StudentAssignment() {
               {detail.course.videoDuration && (
                 <span className="sp-lesson-duration">
                   <Icon name="clock" />
-                  {Math.round(detail.course.videoDuration / 60)} min
+                  {Math.round(detail.course.videoDuration / 60)} دقيقة
                 </span>
               )}
             </div>
@@ -559,12 +773,12 @@ export default function StudentAssignment() {
               <Icon name="play" />
             </span>
             <div>
-              <strong>Ready to begin?</strong>
-              <p>Start the lesson to unlock the video, questions, and uploads.</p>
+              <strong>هل أنت مستعد للبدء؟</strong>
+              <p>ابدأ الدرس لإتاحة الفيديو والأسئلة ورفع الملفات.</p>
             </div>
             <button type="button" className="create-course-button" onClick={() => void startLesson()}>
               <Icon name="play" />
-              Start lesson
+              بدء الدرس
             </button>
           </div>
         )}
@@ -578,48 +792,101 @@ export default function StudentAssignment() {
                 <Icon name="play" />
               </span>
               <div>
-                <h2 id="videoTitle">Lesson video</h2>
-                <p>Watch the lesson, then answer the checkpoint questions.</p>
+                <h2 id="videoTitle">فيديو الدرس</h2>
+                <p>شاهد الدرس، ثم أجب عن أسئلة نقاط التحقّق.</p>
               </div>
             </div>
             {media && canPlayMedia ? (
               media.kind === 'youtube' ? (
-                <div className="sp-video-frame">
-                  <iframe
-                    ref={(el) => {
-                      if (!el || youtubePlayerRef.current) return;
-                      const w = window as any;
-                      const attach = () => {
-                        if (!youtubePlayerRef.current) youtubePlayerRef.current = new w.YT.Player(el);
-                      };
-                      if (w.YT?.Player) {
-                        attach();
-                        return;
-                      }
-                      w.onYouTubeIframeAPIReady = attach;
-                      if (!document.querySelector('script[data-yt-iframe-api]')) {
-                        const tag = document.createElement('script');
-                        tag.src = 'https://www.youtube.com/iframe_api';
-                        tag.dataset.ytIframeApi = 'true';
-                        document.head.appendChild(tag);
-                      }
-                    }}
-                    src={media.src}
-                    title={`${detail.course.title} lesson video`}
-                    allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
-                    allowFullScreen
-                  />
-                </div>
+                <>
+                  <div className="sp-video-frame">
+                    <iframe
+                      ref={(el) => {
+                        if (!el || youtubePlayerRef.current) return;
+                        const w = window as any;
+                        const attach = () => {
+                          if (youtubePlayerRef.current) return;
+                          youtubePlayerRef.current = new w.YT.Player(el, {
+                            events: {
+                              onReady: (event: any) => {
+                                // Initialize tracking when player is ready
+                                youtubeLastValidTimeRef.current = 0;
+                                youtubeExpectedTimeRef.current = 0;
+                                youtubePlaybackStateRef.current = -1; // Unstarted
+                              },
+                              onStateChange: (event: { data?: number }) => {
+                                const state = event?.data;
+                                youtubePlaybackStateRef.current = state ?? -1;
+                                
+                                // Track state transitions
+                                if (state === 0) {
+                                  // Video ended
+                                  pingVideoEnded();
+                                } else if (state === 1) {
+                                  // Started playing - update expected time
+                                  try {
+                                    const currentTime = youtubePlayerRef.current?.getCurrentTime() || 0;
+                                    youtubeExpectedTimeRef.current = currentTime;
+                                    youtubeLastValidTimeRef.current = currentTime;
+                                  } catch {}
+                                } else if (state === 2) {
+                                  // Paused - allow free rewinding but track position
+                                  try {
+                                    const currentTime = youtubePlayerRef.current?.getCurrentTime() || 0;
+                                    youtubeLastValidTimeRef.current = currentTime;
+                                  } catch {}
+                                }
+                              },
+                            },
+                          });
+                        };
+                        if (w.YT?.Player) {
+                          attach();
+                          return;
+                        }
+                        w.onYouTubeIframeAPIReady = attach;
+                        if (!document.querySelector('script[data-yt-iframe-api]')) {
+                          const tag = document.createElement('script');
+                          tag.src = 'https://www.youtube.com/iframe_api';
+                          tag.dataset.ytIframeApi = 'true';
+                          document.head.appendChild(tag);
+                        }
+                      }}
+                      src={media.src}
+                      title={`فيديو درس \u2068${detail.course.title}\u2069`}
+                      allow="accelerometer; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
+                      allowFullScreen
+                    />
+                  </div>
+                  {skippingPolicy === 'NOT_ALLOWED' && (
+                    <p className="sp-video-notice">
+                      <Icon name="lock" />
+                      <span>التنقّل داخل الفيديو معطّل لهذه المهمّة. شاهده من البداية إلى النهاية.</span>
+                    </p>
+                  )}
+                </>
               ) : (
-                <video
-                  ref={videoRef}
-                  className="sp-video"
-                  controls
-                  preload="metadata"
-                  src={media.src}
-                >
-                  Your browser cannot play this video.
-                </video>
+                <>
+                  <video
+                    ref={videoRef}
+                    className="sp-video"
+                    controls
+                    preload="metadata"
+                    src={media.src}
+                    onEnded={pingVideoEnded}
+                    onSeeking={handleVideoSeeking}
+                    onSeeked={handleVideoSeeked}
+                    onTimeUpdate={handleVideoTimeUpdate}
+                  >
+                    لا يستطيع متصفّحك تشغيل هذا الفيديو.
+                  </video>
+                  {skippingPolicy === 'NOT_ALLOWED' && (
+                    <p className="sp-video-notice">
+                      <Icon name="lock" />
+                      <span>التنقّل داخل الفيديو معطّل لهذه المهمّة. شاهده من البداية إلى النهاية.</span>
+                    </p>
+                  )}
+                </>
               )
             ) : (
               <div className="sp-video-locked">
@@ -628,130 +895,18 @@ export default function StudentAssignment() {
                 </span>
                 <strong>
                   {detail.status === 'NOT_STARTED'
-                    ? 'The video unlocks when you start'
-                    : 'No video attached to this lesson'}
+                    ? 'سيُتاح الفيديو عند البدء'
+                    : 'لا يوجد فيديو مرفق بهذا الدرس'}
                 </strong>
                 <p>
                   {detail.status === 'NOT_STARTED'
-                    ? 'Press “Start lesson” to begin watching.'
-                    : 'This course has no lesson link, so you can go straight to the questions.'}
+                    ? 'اضغط على «بدء الدرس» لبدء المشاهدة.'
+                    : 'لا يوجد رابط درس لهذا الكورس، لذا يمكنك الانتقال مباشرةً إلى الأسئلة.'}
                 </p>
               </div>
             )}
           </section>
 
-          <section className="sp-card" aria-labelledby="questionsTitle">
-            <div className="sp-card-head">
-              <span className="sp-card-icon sp-icon-sage">
-                <Icon name="review" />
-              </span>
-              <div>
-                <h2 id="questionsTitle">Checkpoint questions</h2>
-                <p>
-                  {progress.answeredQuestions} of {progress.totalQuestions} answered ·{' '}
-                  {progress.correctAnswers} correct
-                </p>
-              </div>
-            </div>
-
-            {reviewed && (
-              <div className="sp-lock-note">
-                <Icon name="lock" />
-                <span>Your submission was reviewed, so answers and uploads are locked.</span>
-              </div>
-            )}
-            {!reviewed && !inProgress && (
-              <div className="sp-lock-note sp-lock-note-info">
-                <Icon name="clock" />
-                <span>Start the lesson to answer these questions.</span>
-              </div>
-            )}
-
-            {groups.length === 0 ? (
-              <div className="sp-empty sp-empty-inline">
-                <span className="empty-state-icon">
-                  <Icon name="review" />
-                </span>
-                <strong>No questions for this lesson</strong>
-                <p>You can head straight to the upload section.</p>
-              </div>
-            ) : (
-              groups.map(([checkpoint, items]) => {
-                const bucket = progress.byCheckpoint.find((entry) => entry.checkpoint === checkpoint);
-                return (
-                  <div className="sp-checkpoint" key={checkpoint}>
-                    <div className="sp-checkpoint-head">
-                      <span className="sp-checkpoint-tag">Checkpoint at {checkpointTime(checkpoint)}</span>
-                      {bucket && (
-                        <span className="sp-checkpoint-count">
-                          {bucket.answeredQuestions}/{bucket.totalQuestions} answered
-                        </span>
-                      )}
-                    </div>
-                    {items.map((question) => {
-                      const answer = question.myAnswer;
-                      const selectedValue = draftAnswers[question.id] ?? answer?.selectedAnswer ?? '';
-                      return (
-                        <article className="sp-question" key={question.id}>
-                          <p className="sp-question-text">{question.questionText}</p>
-                          <div className="sp-choices">
-                            {question.choices.map((choice) => (
-                              <label
-                                key={choice}
-                                className={`sp-choice${selectedValue === choice ? ' is-selected' : ''}${
-                                  answer?.selectedAnswer === choice
-                                    ? answer.isCorrect
-                                      ? ' is-correct'
-                                      : ' is-wrong'
-                                    : ''
-                                }`}
-                              >
-                                <input
-                                  type="radio"
-                                  name={`question-${question.id}`}
-                                  value={choice}
-                                  checked={selectedValue === choice}
-                                  disabled={!canAnswer}
-                                  onChange={() =>
-                                    setDraftAnswers((current) => ({ ...current, [question.id]: choice }))
-                                  }
-                                />
-                                <span>{choice}</span>
-                              </label>
-                            ))}
-                          </div>
-                          {canAnswer && (
-                            <div className="sp-question-actions">
-                              <button
-                                type="button"
-                                className="button button-accept"
-                                disabled={
-                                  !draftAnswers[question.id] ||
-                                  draftAnswers[question.id] === answer?.selectedAnswer ||
-                                  answerBusy === question.id
-                                }
-                                onClick={() => void answerQuestion(question.id)}
-                              >
-                                <Icon name="check" />
-                                {answer ? 'Update answer' : 'Save answer'}
-                              </button>
-                              {answer && (
-                                <span
-                                  className={`sp-answer-flag ${answer.isCorrect ? 'is-correct' : 'is-wrong'}`}
-                                >
-                                  {answer.isCorrect ? 'Correct' : 'Not quite yet'}
-                                </span>
-                              )}
-                            </div>
-                          )}
-                        </article>
-                      );
-                    })}
-                  </div>
-                );
-              })
-            )}
-          </section>
         </div>
 
         <aside className="sp-lesson-side">
@@ -761,8 +916,8 @@ export default function StudentAssignment() {
                 <Icon name="activity" />
               </span>
               <div>
-                <h2 id="progressTitle">Your progress</h2>
-                <p>{progressPct}% of questions answered</p>
+                <h2 id="progressTitle">تقدّمك</h2>
+                <p>أجبت عن <bdi dir="ltr">{progressPct}%</bdi> من الأسئلة</p>
               </div>
             </div>
             <div className="sp-progress-bar sp-progress-lg" aria-hidden="true">
@@ -771,24 +926,24 @@ export default function StudentAssignment() {
             <div className="sp-progress-stats">
               <div>
                 <strong>{progress.totalQuestions}</strong>
-                <span>Questions</span>
+                <span>الأسئلة</span>
               </div>
               <div>
                 <strong>{progress.answeredQuestions}</strong>
-                <span>Answered</span>
+                <span>تمت الإجابة</span>
               </div>
               <div>
                 <strong>{progress.correctAnswers}</strong>
-                <span>Correct</span>
+                <span>إجابات صحيحة</span>
               </div>
             </div>
             {progress.byCheckpoint.length > 0 && (
               <ul className="sp-checkpoint-list">
                 {progress.byCheckpoint.map((bucket) => (
                   <li key={bucket.checkpoint}>
-                    <span>Checkpoint at {checkpointTime(bucket.checkpoint)}</span>
+                    <span>نقطة التحقّق عند <bdi dir="ltr">{checkpointTime(bucket.checkpoint)}</bdi></span>
                     <span>
-                      {bucket.answeredQuestions}/{bucket.totalQuestions} · {bucket.correctAnswers} correct
+                      <bdi dir="ltr">{bucket.answeredQuestions}/{bucket.totalQuestions}</bdi> · {bucket.correctAnswers} صحيحة
                     </span>
                   </li>
                 ))}
@@ -802,11 +957,11 @@ export default function StudentAssignment() {
                 <Icon name="upload" />
               </span>
               <div>
-                <h2 id="submissionTitle">Lesson submission</h2>
+                <h2 id="submissionTitle">تسليم الدرس</h2>
                 <p>
                   {detail.submission.submitted
-                    ? `Submitted ${detail.submission.submittedAt ? formatDateTime(detail.submission.submittedAt) : ''}`
-                    : 'Upload photos of your work and an optional voice note.'}
+                    ? `تم التسليم ${detail.submission.submittedAt ? formatDateTime(detail.submission.submittedAt) : ''}`
+                    : 'ارفع صور عملك وأضف تسجيلًا صوتيًا اختياريًا.'}
                 </p>
               </div>
             </div>
@@ -819,24 +974,24 @@ export default function StudentAssignment() {
                     : detail.submission.review.grade.toFixed(1)}
                 </span>
                 <div>
-                  <strong>Reviewed</strong>
+                  <strong>تمت المراجعة</strong>
                   <small>{formatDateTime(detail.submission.review.updatedAt)}</small>
                 </div>
               </div>
             )}
             {detail.submission.review?.textReview && (
-              <p className="sp-review-text">“{detail.submission.review.textReview}”</p>
+              <p className="sp-review-text" dir="auto">“{detail.submission.review.textReview}”</p>
             )}
 
             <div className="sp-files">
               <div className="sp-files-head">
-                <span>Uploaded files ({existing.length})</span>
+                <span>الملفات المرفوعة ({existing.length})</span>
                 {existing.length > 0 && canSubmitFiles && (
-                  <span className="sp-files-hint">Remove one at a time</span>
+                  <span className="sp-files-hint">اضغط على أيقونة سلة المهملات لحذف كل ملف على حدة</span>
                 )}
               </div>
               {existing.length === 0 ? (
-                <p className="sp-files-empty">No files uploaded yet.</p>
+                <p className="sp-files-empty">لم تُرفع أي ملفات بعد.</p>
               ) : (
                 <ul className="sp-file-list">
                   {existing.map((attachment) => (
@@ -856,22 +1011,22 @@ export default function StudentAssignment() {
               <>
                 <div className="sp-uploader">
                   <div className="sp-uploader-head">
-                    <span>Add files</span>
+                    <span>إضافة ملفات</span>
                     <span>
-                      {uploadDrafts.filter((draft) => draft.type === 'IMAGE').length}/{MAX_IMAGES} images
+                      <bdi dir="ltr">{uploadDrafts.filter((draft) => draft.type === 'IMAGE').length}/{MAX_IMAGES}</bdi> صور
                     </span>
                   </div>
                   <div className="sp-upload-actions">
                     <label className="sp-upload-button">
                       <Icon name="camera" />
-                      Choose images
+                      اختيار صور
                       <input
                         type="file"
                         accept="image/*"
                         multiple
                         hidden
                         onChange={(event) => {
-                          void pickImages(event.target.files);
+                          pickImages(event.target.files);
                           event.target.value = '';
                         }}
                       />
@@ -879,15 +1034,21 @@ export default function StudentAssignment() {
                     {recording ? (
                       <button type="button" className="sp-record-button is-recording" onClick={stopRecording}>
                         <span className="sp-record-dot" />
-                        Stop · {recordingSeconds}s
+                        إيقاف · {recordingSeconds} ثانية
                       </button>
                     ) : (
                       <button type="button" className="sp-record-button" onClick={() => void startRecording()}>
                         <Icon name="mic" />
-                        Record voice note
+                        تسجيل صوتي
                       </button>
                     )}
                   </div>
+
+                  <p className="sp-upload-hint">
+                    <Icon name="info" />
+                    تم استخدام {formatBytes(usedBytes)} من الحد الأقصى لحجم التسليم البالغ {formatBytes(MAX_SUBMISSION_BYTES)}
+                    {' '}— المتبقي {formatBytes(remainingBytes)}.
+                  </p>
 
                   {uploadDrafts.length > 0 && (
                     <ul className="sp-file-list sp-draft-list">
@@ -897,17 +1058,17 @@ export default function StudentAssignment() {
                             <Icon name={draft.type === 'VOICE' ? 'mic' : 'file'} />
                           </span>
                           <div className="sp-file-copy">
-                            <strong title={draft.fileName}>{draft.fileName}</strong>
+                            <strong title={draft.fileName} dir="auto">{draft.fileName}</strong>
                             <span>
                               {draft.type === 'VOICE'
-                                ? `Voice · ${draft.durationSeconds ?? 0}s`
-                                : 'Image · ready to upload'}
+                                ? `تسجيل صوتي · ${draft.durationSeconds ?? 0} ثانية · ${formatBytes(draft.file.size)}`
+                                : `صورة · ${formatBytes(draft.file.size)}`}
                             </span>
                           </div>
                           <button
                             type="button"
                             className="button button-remove"
-                            aria-label={`Remove ${draft.fileName}`}
+                            aria-label={`حذف \u2068${draft.fileName}\u2069`}
                             onClick={() =>
                               setUploadDrafts((current) => current.filter((item) => item.id !== draft.id))
                             }
@@ -921,10 +1082,9 @@ export default function StudentAssignment() {
                 </div>
 
                 {existing.length > 0 && uploadDrafts.length > 0 && (
-                  <p className="sp-replace-warning">
-                    <Icon name="close" />
-                    Saving replaces all {existing.length} uploaded file
-                    {existing.length === 1 ? '' : 's'}. Only the new files above will be kept.
+                  <p className="sp-upload-hint">
+                    <Icon name="info" />
+                    ستُضاف الملفات الجديدة إلى التسليم. احذف الملفات غير المرغوب فيها أعلاه قبل الحفظ.
                   </p>
                 )}
 
@@ -935,8 +1095,81 @@ export default function StudentAssignment() {
                   onClick={() => void saveSubmission()}
                 >
                   <Icon name="upload" />
-                  {existing.length > 0 ? 'Replace all files' : 'Submit work'}
+                  تسليم {uploadDrafts.length} {uploadDrafts.length === 1 ? 'ملف' : 'ملفات'}
                 </button>
+              </>
+            )}
+          </section>
+
+          <section className="sp-card sp-side-card" aria-labelledby="finishTitle">
+            <div className="sp-card-head">
+              <span className="sp-card-icon sp-icon-sage">
+                <Icon name="award" />
+              </span>
+              <div>
+                <h2 id="finishTitle">إنهاء الكورس</h2>
+                <p>
+                  {detail.status === 'COMPLETED'
+                    ? 'تم التحقّق والإكمال بواسطة البوابة.'
+                    : 'اضغط على الزر عندما تكون مستعدًا؛ تتحقّق البوابة من هذه المتطلبات قبل إكمال الكورس.'}
+                </p>
+              </div>
+            </div>
+
+            {detail.status === 'COMPLETED' ? (
+              <div className="sp-finish-done">
+                <span className="sp-finish-done-mark">
+                  <Icon name="check" />
+                </span>
+                <div>
+                  <strong>تم إكمال الكورس</strong>
+                  <small>
+                    {detail.completedAt ? formatDateTime(detail.completedAt) : 'التاريخ غير مسجّل'}
+                    {detail.completedLate ? ` · بعد الموعد النهائي ${formatDate(detail.dueDate)}` : ''}
+                  </small>
+                </div>
+                {typeof detail.performanceRate === 'number' && (
+                  <div className="sp-performance-rate">
+                    <span className="sp-performance-label">معدل الأداء</span>
+                    <span className="sp-performance-value"><bdi dir="ltr">{detail.performanceRate.toFixed(1)}%</bdi></span>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <>
+                <ul className="sp-finish-list">
+                  <li className={detail.videoEndedAt ? 'is-done' : ''}>
+                    <Icon name={detail.videoEndedAt ? 'check' : 'clock'} />
+                    <span>شاهد فيديو الدرس حتى نهايته</span>
+                  </li>
+                  <li className={hasImageUpload ? 'is-done' : ''}>
+                    <Icon name={hasImageUpload ? 'check' : 'clock'} />
+                    <span>سلّم عملك مع صورة واحدة على الأقل</span>
+                  </li>
+                </ul>
+
+                {completion && completion.missing.length > 0 && (
+                  <p className="sp-finish-blocked">
+                    <Icon name="close" />
+                    <span>لم يكتمل بعد — لا تزال المتطلبات أعلاه غير مستوفاة.</span>
+                  </p>
+                )}
+
+                {inProgress ? (
+                  <button
+                    type="button"
+                    className="create-course-button sp-finish-button"
+                    disabled={finishing}
+                    onClick={() => void finishCourse()}
+                  >
+                    <Icon name="award" />
+                    {finishing ? 'جارٍ التحقّق من عملك…' : 'إنهاء الكورس'}
+                  </button>
+                ) : (
+                  <p className="sp-finish-hint">
+                    ابدأ الدرس أولًا — لا يمكن إنهاء الكورس إلا عندما يكون قيد التنفيذ.
+                  </p>
+                )}
               </>
             )}
           </section>
@@ -944,17 +1177,19 @@ export default function StudentAssignment() {
       </div>
 
       <footer className="page-footer">
-        <span>Pharmacy Learning Portal</span>
+        <span>بوابة التعلُّم الصيدلي</span>
         <span>
-          <i /> Learning better, caring better.
+          <i /> تعلُّم أفضل، رعاية أفضل.
         </span>
       </footer>
 
       {toastNode}
 
       <TimedQuestionModal
-        open={activeTimedQuestion !== null && !timedAnswerBusy}
+        open={activeTimedQuestion !== null}
         question={activeTimedQuestion}
+        attempt={timedAttempt}
+        busy={timedAnswerBusy}
         onAnswer={handleTimedAnswer}
         onTimeout={handleTimedTimeout}
       />
@@ -979,20 +1214,20 @@ function FileRow({
         <Icon name={attachment.type === 'VOICE' ? 'mic' : 'file'} />
       </span>
       <div className="sp-file-copy">
-        <strong title={attachment.fileName ?? 'Attachment'}>
-          {busy ? 'Removing…' : attachment.fileName ?? (attachment.type === 'VOICE' ? 'Voice note' : 'Image')}
+        <strong title={attachment.fileName ?? 'مرفق'} dir="auto">
+          {busy ? 'جارٍ الحذف…' : attachment.fileName ?? (attachment.type === 'VOICE' ? 'تسجيل صوتي' : 'صورة')}
         </strong>
         <span>
           {attachment.type === 'VOICE'
-            ? `Voice${attachment.durationSeconds ? ` · ${attachment.durationSeconds}s` : ''}`
-            : 'Image'}{' '}
-          · {Math.max(1, Math.round(attachment.fileSizeBytes / 1024))} KB
+            ? `تسجيل صوتي${attachment.durationSeconds ? ` · ${attachment.durationSeconds} ثانية` : ''}`
+            : 'صورة'}{' '}
+          · {Math.max(1, Math.round(attachment.fileSizeBytes / 1024))} كيلوبايت
         </span>
       </div>
       <button
         type="button"
         className="button button-remove"
-        aria-label={`Remove ${attachment.fileName ?? 'file'}`}
+        aria-label={`حذف \u2068${attachment.fileName ?? 'الملف'}\u2069`}
         disabled={disabled}
         onClick={onRemove}
       >

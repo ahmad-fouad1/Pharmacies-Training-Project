@@ -49,7 +49,7 @@ function toneFor(id: string) {
 }
 
 function messageOf(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message) return error.message;
+  if (error instanceof ApiError && error.message) return error.message;
   return fallback;
 }
 
@@ -134,7 +134,7 @@ export default function PathAssignmentModal({
         setReferenceState('ready');
       })
       .catch((err) => {
-        setReferenceError(messageOf(err, 'The branch and job lists could not be loaded.'));
+        setReferenceError(messageOf(err, 'تعذّر تحميل قوائم الفروع والوظائف.'));
         setReferenceState('error');
       });
   }, [target, referenceState]);
@@ -183,7 +183,7 @@ export default function PathAssignmentModal({
       })
       .catch((err) => {
         if (seq !== requestSeq.current) return;
-        setUserError(messageOf(err, 'The user list could not be loaded.'));
+        setUserError(messageOf(err, 'تعذّر تحميل قائمة المتدرّبين.'));
       })
       .finally(() => {
         if (seq === requestSeq.current) setUserLoading(false);
@@ -199,7 +199,7 @@ export default function PathAssignmentModal({
   const togglePicked = (student: StudentListItem) => {
     const picked = draftCriteria.picked.some((item) => item.id === student.id);
     if (!picked && draftCriteria.picked.length >= ASSIGN_BATCH_SIZE) {
-      setUserError(`Only ${ASSIGN_BATCH_SIZE} students can be assigned in one operation.`);
+      setUserError(`الحد الأقصى للتعيين في العملية الواحدة: ${ASSIGN_BATCH_SIZE} متدرّب.`);
       return;
     }
     setUserError('');
@@ -286,14 +286,14 @@ export default function PathAssignmentModal({
       const { users: resolved, tooMany } = await resolveCriteria(draftCriteria);
 
       if (resolved.length === 0) {
-        setUserError('No active students match your selection.');
+        setUserError('لا يوجد متدرّبون نشطون يطابقون اختيارك.');
         setResolving(false);
         return;
       }
 
       if (tooMany || resolved.length > ASSIGN_BATCH_SIZE) {
         setUserError(
-          `That selection matches more than ${ASSIGN_BATCH_SIZE} active students. Narrow the groups or pick individual users.`,
+          `يطابق هذا الاختيار أكثر من ${ASSIGN_BATCH_SIZE} متدرّب نشط. قلّل المجموعات أو اختر المتدرّبين بشكل فردي.`,
         );
         setResolving(false);
         return;
@@ -303,7 +303,7 @@ export default function PathAssignmentModal({
 
       // Now perform the actual assignment
       setBusy(true);
-      setProgress(`Assigning path to ${resolved.length} student${resolved.length === 1 ? '' : 's'}…`);
+      setProgress(`جارٍ تعيين المسار التعليمي لعدد ${resolved.length} متدرّب…`);
 
       const userIds = resolved.map((user) => user.id);
       const report: PathAssignmentReport = {
@@ -319,9 +319,9 @@ export default function PathAssignmentModal({
         report.alreadyAssigned = result.summary.alreadyInPathCourses ?? 0;
       } catch (err) {
         if (err instanceof ApiError) {
-          report.failures.push(messageOf(err, 'Assignment failed'));
+          report.failures.push(messageOf(err, 'تعذّر التعيين'));
         } else {
-          report.failures.push('Unable to assign path to selected students');
+          report.failures.push('تعذّر تعيين المسار التعليمي للمتدرّبين المحدّدين');
         }
       }
 
@@ -331,7 +331,7 @@ export default function PathAssignmentModal({
     } catch (err) {
       setResolving(false);
       setBusy(false);
-      setUserError(messageOf(err, 'The matching students could not be loaded.'));
+      setUserError(messageOf(err, 'تعذّر تحميل المتدرّبين المطابقين للاختيار.'));
     }
   };
 
@@ -368,10 +368,10 @@ export default function PathAssignmentModal({
             <Icon name="users" />
           </span>
           <div className="cas-heading">
-            <div className="cas-eyebrow">PATH ASSIGNMENT</div>
-            <h2 id="pathAssignTitle">Assign "{target?.name || 'Learning Path'}"</h2>
+            <div className="cas-eyebrow">تعيين المسار التعليمي</div>
+            <h2 id="pathAssignTitle">تعيين «<bdi dir="auto">{target?.name || 'المسار التعليمي'}</bdi>»</h2>
             <p className="dialog-intro">
-              Select specific users, choose categories, or mix both to assign this learning path.
+              حدّد متدرّبين بعينهم، أو اختر فئات، أو اجمع بينهما لتعيين هذا المسار التعليمي.
             </p>
           </div>
           <button
@@ -379,7 +379,7 @@ export default function PathAssignmentModal({
             className="cas-close"
             onClick={handleCancel}
             disabled={busy || resolving}
-            aria-label="Close assignment dialog"
+            aria-label="إغلاق نافذة التعيين"
           >
             <Icon name="close" />
           </button>
@@ -391,13 +391,13 @@ export default function PathAssignmentModal({
               <Icon name="path" />
             </span>
             <div className="cas-context-copy">
-              <span>PATH TO ASSIGN</span>
-              <strong>{target.name}</strong>
-              <small>{`${target.courseCount} course${target.courseCount === 1 ? '' : 's'} in this path`}</small>
+              <span>المسار التعليمي المراد تعيينه</span>
+              <strong dir="auto">{target.name}</strong>
+              <small>{`${target.courseCount} كورس في هذا المسار`}</small>
             </div>
             <span className="cas-context-duration">
               <Icon name="users" />
-              {`${target.assignedStudentCount} student${target.assignedStudentCount === 1 ? '' : 's'}`}
+              {`${target.assignedStudentCount} متدرّب`}
             </span>
           </div>
         )}
@@ -407,12 +407,12 @@ export default function PathAssignmentModal({
           <div className="cas-panel-head">
             <div className="cas-panel-heading">
               <div className="cas-panel-title-line">
-                <h3>Specific users</h3>
+                <h3>متدرّبون محدّدون</h3>
                 <span className="cas-count-pill">
-                  {draftCriteria.picked.length} picked · {ASSIGN_BATCH_SIZE} max
+                  {draftCriteria.picked.length} متدرّب محدّد · الحد الأقصى {ASSIGN_BATCH_SIZE}
                 </span>
               </div>
-              <p>Search and pick individual users.</p>
+              <p>ابحث واختر المتدرّبين بشكل فردي.</p>
             </div>
           </div>
 
@@ -420,8 +420,9 @@ export default function PathAssignmentModal({
             <Icon name="search" />
             <input
               type="search"
+              dir="auto"
               autoComplete="off"
-              placeholder="Search by name…"
+              placeholder="ابحث بالاسم…"
               value={userTerm}
               onChange={(event) => setUserTerm(event.target.value)}
             />
@@ -429,14 +430,14 @@ export default function PathAssignmentModal({
 
           <div className="cas-list">
             {userLoading && users.length === 0 ? (
-              <div className="cas-list-note">Loading users…</div>
+              <div className="cas-list-note">جارٍ تحميل المتدرّبين…</div>
             ) : users.length === 0 ? (
               <div className="cas-no-results">
                 <span className="cas-no-results-icon">
                   <Icon name="search" />
                 </span>
-                <strong>No results found</strong>
-                <p>Try another name or search term.</p>
+                <strong>لا توجد نتائج</strong>
+                <p>جرّب اسمًا أو عبارة بحث أخرى.</p>
               </div>
             ) : (
               users.map((user) => {
@@ -450,18 +451,18 @@ export default function PathAssignmentModal({
                       onChange={() => togglePicked(user)}
                     />
                     <span className={`cas-avatar cas-avatar-${toneFor(user.id)}`}>
-                      {initials(user.name)}
+                      <bdi dir="auto">{initials(user.name)}</bdi>
                     </span>
                     <span className="cas-row-main">
-                      <span className="cas-row-name">{user.name}</span>
+                      <span className="cas-row-name" dir="auto">{user.name}</span>
                       <span className="cas-row-detail">
-                        <span className="cas-row-meta">{user.job?.name ?? '—'}</span>
+                        <span className="cas-row-meta"><bdi dir="auto">{user.job?.name ?? '—'}</bdi></span>
                         <span className="cas-meta-dot" />
-                        <span className="cas-row-meta">{user.branch?.name ?? '—'}</span>
+                        <span className="cas-row-meta"><bdi dir="auto">{user.branch?.name ?? '—'}</bdi></span>
                       </span>
                     </span>
                     <span className="cas-row-trailing">
-                      <span className="cas-role-chip">{user.job?.name ?? '—'}</span>
+                      <span className="cas-role-chip" dir="auto">{user.job?.name ?? '—'}</span>
                     </span>
                   </label>
                 );
@@ -474,7 +475,7 @@ export default function PathAssignmentModal({
                 onClick={() => loadUsers(userTerm.trim(), userPage + 1)}
                 disabled={userLoading || resolving || busy}
               >
-                {userLoading ? 'Loading…' : `Load ${userTotal - users.length} more`}
+                {userLoading ? 'جارٍ التحميل…' : `تحميل المزيد: ${userTotal - users.length} متدرّب`}
               </button>
             )}
           </div>
@@ -484,7 +485,7 @@ export default function PathAssignmentModal({
         <div className="cco-groups">
           <section className="cco-group">
             <h3>
-              Branches <span>{branches.length} options</span>
+              الفروع <span>{branches.length} خيار</span>
             </h3>
             <div className="cco-list">
               {branches.map((branch) => (
@@ -500,18 +501,18 @@ export default function PathAssignmentModal({
                       }))
                     }
                   />
-                  <span>{branch.name}</span>
+                  <span dir="auto">{branch.name}</span>
                 </label>
               ))}
               {referenceState === 'loading' && (
-                <p className="ccm-panel-empty">Loading branches…</p>
+                <p className="ccm-panel-empty">جارٍ تحميل الفروع…</p>
               )}
             </div>
           </section>
 
           <section className="cco-group">
             <h3>
-              Job titles <span>{jobs.length} options</span>
+              الوظائف <span>{jobs.length} خيار</span>
             </h3>
             <div className="cco-list">
               {jobs.map((job) => (
@@ -527,18 +528,18 @@ export default function PathAssignmentModal({
                       }))
                     }
                   />
-                  <span>{job.name}</span>
+                  <span dir="auto">{job.name}</span>
                 </label>
               ))}
               {referenceState === 'loading' && (
-                <p className="ccm-panel-empty">Loading job titles…</p>
+                <p className="ccm-panel-empty">جارٍ تحميل الوظائف…</p>
               )}
             </div>
           </section>
 
           <section className="cco-group">
             <h3>
-              Gender <span>{GENDERS.length} options</span>
+              النوع <span>{GENDERS.length} خيار</span>
             </h3>
             <div className="cco-list">
               {GENDERS.map((gender) => (
@@ -554,7 +555,7 @@ export default function PathAssignmentModal({
                       }))
                     }
                   />
-                  <span className="cco-gender">{gender.toLowerCase()}</span>
+                  <span className="cco-gender">{gender === 'MALE' ? 'ذكر' : 'أنثى'}</span>
                 </label>
               ))}
             </div>
@@ -562,8 +563,8 @@ export default function PathAssignmentModal({
         </div>
 
         <p className="cco-note">
-          Groups are resolved into active students when you assign. Up to {ASSIGN_BATCH_SIZE}{' '}
-          students can be assigned in one operation. Categories and specific users are combined.
+          تُحدَّد قائمة المتدرّبين النشطين في المجموعات عند التعيين. الحد الأقصى {ASSIGN_BATCH_SIZE}{' '}
+          متدرّب في العملية الواحدة. تُدمج الفئات مع المتدرّبين المحدّدين فرديًا.
         </p>
 
         {(userError || referenceError) && (
@@ -578,8 +579,8 @@ export default function PathAssignmentModal({
           <span className="cas-footer-dot" />
           <span>
             {totalSelected > 0
-              ? `${totalSelected} selection${totalSelected === 1 ? '' : 's'}`
-              : 'No selection yet'}
+              ? `${totalSelected} اختيار`
+              : 'لم يُحدَّد أي اختيار بعد'}
           </span>
         </div>
         <div className="cas-footer-actions">
@@ -589,7 +590,7 @@ export default function PathAssignmentModal({
             onClick={handleCancel}
             disabled={busy || resolving}
           >
-            Cancel
+            إلغاء
           </button>
           <button
             type="button"
@@ -598,7 +599,7 @@ export default function PathAssignmentModal({
             disabled={busy || resolving}
           >
             <Icon name="check" />
-            <span>{busy ? progress : resolving ? 'Resolving…' : 'Assign'}</span>
+            <span>{busy ? progress : resolving ? 'جارٍ تحديد المتدرّبين…' : 'تعيين'}</span>
           </button>
         </div>
       </footer>

@@ -6,21 +6,27 @@ import { IconSprite } from './components/ui/Icons';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import Dashboard from './pages/Dashboard';
 import Courses from './pages/Courses';
+import Analytics from './pages/Analytics';
 import CreateAccountPage from './pages/auth/CreateAccountPage';
 import ForgotPasswordPage from './pages/auth/ForgotPasswordPage';
 import ResetPasswordPage from './pages/auth/ResetPasswordPage';
 import SignInPage from './pages/auth/SignInPage';
 import LearningPaths from './pages/LearningPaths';
+import LearnerProfilePage from './pages/LearnerProfilePage';
 import StudentAssignment from './pages/StudentAssignment';
 import StudentDashboard from './pages/StudentDashboard';
+import StudentProfile from './pages/StudentProfile';
 import Submissions from './pages/Submissions';
 import UsersPage from './pages/UsersPage';
 import type { Role } from './types';
 
+/** Both learner roles reach the /me portal; a manager simply has an extra workspace. */
+const LEARNER_ROLES: Role[] = ['STUDENT', 'MANAGER'];
+
 function Protected({ children, roles }: { children: ReactNode; roles?: Role[] }) {
   const { user, loading } = useAuth();
   if (loading) {
-    return <div className="full-page-state">Loading session…</div>;
+    return <div className="full-page-state">جارٍ التحقق من الجلسة…</div>;
   }
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -75,23 +81,47 @@ export default function App() {
         <Route
           path="/users"
           element={
-            <Protected roles={['ADMIN']}>
+            <Protected roles={['ADMIN', 'MANAGER']}>
               <UsersPage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/users/:id/profile"
+          element={
+            <Protected roles={['ADMIN', 'MANAGER']}>
+              <LearnerProfilePage />
+            </Protected>
+          }
+        />
+        <Route
+          path="/analytics"
+          element={
+            <Protected roles={['ADMIN', 'MANAGER']}>
+              <Analytics />
             </Protected>
           }
         />
         <Route
           path="/me"
           element={
-            <Protected roles={['STUDENT']}>
+            <Protected roles={LEARNER_ROLES}>
               <StudentDashboard />
+            </Protected>
+          }
+        />
+        <Route
+          path="/me/profile"
+          element={
+            <Protected roles={LEARNER_ROLES}>
+              <StudentProfile />
             </Protected>
           }
         />
         <Route
           path="/me/assignments/:id"
           element={
-            <Protected roles={['STUDENT']}>
+            <Protected roles={LEARNER_ROLES}>
               <StudentAssignment />
             </Protected>
           }

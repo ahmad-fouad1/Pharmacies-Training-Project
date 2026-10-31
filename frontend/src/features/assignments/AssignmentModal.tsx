@@ -50,14 +50,14 @@ const EMPTY_CRITERIA: Criteria = {
 
 const COPY: Record<AssignmentKind, { eyebrow: string; title: string; lede: string }> = {
   course: {
-    eyebrow: 'COURSE ASSIGNMENT',
-    title: 'Assign this course',
-    lede: 'Select specific users, choose categories, or mix both.',
+    eyebrow: 'تعيين الكورس',
+    title: 'تعيين هذا الكورس',
+    lede: 'حدّد متدرّبين بعينهم، أو اختر فئات، أو اجمع بينهما.',
   },
   path: {
-    eyebrow: 'PATH ASSIGNMENT',
-    title: 'Assign this learning path',
-    lede: 'Select specific users, choose categories, or mix both.',
+    eyebrow: 'تعيين المسار التعليمي',
+    title: 'تعيين هذا المسار التعليمي',
+    lede: 'حدّد متدرّبين بعينهم، أو اختر فئات، أو اجمع بينهما.',
   },
 };
 
@@ -73,7 +73,7 @@ function toneFor(id: string) {
 }
 
 function messageOf(error: unknown, fallback: string) {
-  if (error instanceof Error && error.message) return error.message;
+  if (error instanceof ApiError && error.message) return error.message;
   return fallback;
 }
 
@@ -107,6 +107,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
   // Assignment state
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
+  const [skippingPolicy, setSkippingPolicy] = useState<'ALLOWED' | 'NOT_ALLOWED'>('NOT_ALLOWED');
   
   // Assigned user IDs (to filter them out from the list)
   const [assignedUserIds, setAssignedUserIds] = useState<Set<string>>(new Set());
@@ -169,7 +170,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
       })
       .catch((err) => {
         if (seq !== requestSeq.current) return;
-        setUserError(messageOf(err, 'The user list could not be loaded.'));
+        setUserError(messageOf(err, 'تعذّر تحميل قائمة المتدرّبين.'));
       })
       .finally(() => {
         if (seq === requestSeq.current) setUserLoading(false);
@@ -193,7 +194,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
         setReferenceState('ready');
       })
       .catch((err) => {
-        setReferenceError(messageOf(err, 'The branch and job lists could not be loaded.'));
+        setReferenceError(messageOf(err, 'تعذّر تحميل قوائم الفروع والوظائف.'));
         setReferenceState('error');
       });
   }, [target, referenceState]);
@@ -227,7 +228,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
   const togglePicked = (student: StudentListItem) => {
     const picked = draftCriteria.picked.some((item) => item.id === student.id);
     if (!picked && draftCriteria.picked.length >= ASSIGN_BATCH_SIZE) {
-      setUserError(`Only ${ASSIGN_BATCH_SIZE} students can be assigned in one operation.`);
+      setUserError(`الحد الأقصى للتعيين في العملية الواحدة: ${ASSIGN_BATCH_SIZE} متدرّب.`);
       return;
     }
     setUserError('');
@@ -305,14 +306,14 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
       const { users: resolved, tooMany } = await resolveCriteria(draftCriteria);
 
       if (resolved.length === 0) {
-        setUserError('No active students match your selection.');
+        setUserError('لا يوجد متدرّبون نشطون يطابقون اختيارك.');
         setResolving(false);
         return;
       }
 
       if (tooMany || resolved.length > ASSIGN_BATCH_SIZE) {
         setUserError(
-          `That selection matches more than ${ASSIGN_BATCH_SIZE} active students. Narrow the groups or pick individual users.`,
+          `يطابق هذا الاختيار أكثر من ${ASSIGN_BATCH_SIZE} متدرّب نشط. قلّل المجموعات أو اختر المتدرّبين بشكل فردي.`,
         );
         setResolving(false);
         return;
@@ -321,7 +322,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
       setResolving(false);
 
       setBusy(true);
-      setProgress(`Assigning to ${resolved.length} student${resolved.length === 1 ? '' : 's'}…`);
+      setProgress(`جارٍ التعيين لعدد ${resolved.length} متدرّب…`);
 
       const report: AssignmentReport = {
         kind: target.kind,
@@ -333,18 +334,18 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
 
       if (target.kind === 'course') {
         for (const [index, user] of resolved.entries()) {
-          setProgress(`Assigning ${index + 1} of ${resolved.length}…`);
+          setProgress(`جارٍ التعيين: ${index + 1} من ${resolved.length}…`);
           try {
-            await api.assignCourse(user.id, target.id);
+            await api.assignCourse(user.id, target.id, skippingPolicy);
             report.assigned += 1;
           } catch (err) {
             if (
               err instanceof ApiError &&
-              (err.code === 'ASSIGNMENT_ALREADY_OPEN' || err.code === 'COURSE_IN_LEARNING_PATH')
+              (err.code === 'ASSIGNMENT_ALREADY_EXISTS' || err.code === 'COURSE_IN_LEARNING_PATH')
             ) {
               report.alreadyAssigned += 1;
             } else {
-              report.failures.push(`${user.name}: ${messageOf(err, 'not assigned')}`);
+              report.failures.push(`\u2068${user.name}\u2069: ${messageOf(err, 'لم يتم التعيين')}`);
             }
           }
         }
@@ -355,7 +356,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
           report.assigned = result.summary.assignedUsers ?? 0;
           report.alreadyAssigned = result.summary.alreadyInPathCourses ?? 0;
         } catch (err) {
-          report.failures.push(messageOf(err, 'Assignment failed'));
+          report.failures.push(messageOf(err, 'تعذّر التعيين'));
         }
       }
 
@@ -365,7 +366,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
     } catch (err) {
       setResolving(false);
       setBusy(false);
-      setUserError(messageOf(err, 'The matching students could not be loaded.'));
+      setUserError(messageOf(err, 'تعذّر تحميل المتدرّبين المطابقين للاختيار.'));
     }
   };
 
@@ -411,7 +412,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
             className="cas-close"
             onClick={handleCancel}
             disabled={busy || resolving}
-            aria-label="Close assignment dialog"
+            aria-label="إغلاق نافذة التعيين"
           >
             <Icon name="close" />
           </button>
@@ -423,9 +424,9 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
               <Icon name={kind === 'path' ? 'path' : 'book'} />
             </span>
             <div className="cas-context-copy">
-              <span>{kind === 'path' ? 'PATH TO ASSIGN' : 'COURSE TO ASSIGN'}</span>
-              <strong>{target.title}</strong>
-              <small>{target.description}</small>
+              <span>{kind === 'path' ? 'المسار التعليمي المراد تعيينه' : 'الكورس المراد تعيينه'}</span>
+              <strong dir="auto">{target.title}</strong>
+              <small dir="auto">{target.description}</small>
             </div>
             <span className="cas-context-duration">
               <Icon name={target.metaIcon} />
@@ -440,12 +441,12 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
             <div className="cas-panel-head">
               <div className="cas-panel-heading">
                 <div className="cas-panel-title-line">
-                  <h3>Specific users</h3>
+                  <h3>متدرّبون محدّدون</h3>
                   <span className="cas-count-pill">
-                    {draftCriteria.picked.length} picked · {ASSIGN_BATCH_SIZE} max
+                    {draftCriteria.picked.length} متدرّب محدّد · الحد الأقصى {ASSIGN_BATCH_SIZE}
                   </span>
                 </div>
-                <p>Search and pick individual users.</p>
+                <p>ابحث واختر المتدرّبين بشكل فردي.</p>
               </div>
             </div>
 
@@ -453,8 +454,9 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
               <Icon name="search" />
               <input
                 type="search"
+                dir="auto"
                 autoComplete="off"
-                placeholder="Search by name…"
+                placeholder="ابحث بالاسم…"
                 value={userTerm}
                 onChange={(event) => setUserTerm(event.target.value)}
               />
@@ -462,14 +464,14 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
 
             <div className="cas-list">
               {userLoading && users.length === 0 ? (
-                <div className="cas-list-note">Loading users…</div>
+                <div className="cas-list-note">جارٍ تحميل المتدرّبين…</div>
               ) : users.length === 0 ? (
                 <div className="cas-no-results">
                   <span className="cas-no-results-icon">
                     <Icon name="search" />
                   </span>
-                  <strong>No results found</strong>
-                  <p>Try another name or search term.</p>
+                  <strong>لا توجد نتائج</strong>
+                  <p>جرّب اسمًا أو عبارة بحث أخرى.</p>
                 </div>
               ) : (
                 users.map((user) => {
@@ -483,18 +485,18 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
                         onChange={() => togglePicked(user)}
                       />
                       <span className={`cas-avatar cas-avatar-${toneFor(user.id)}`}>
-                        {initials(user.name)}
+                        <bdi dir="auto">{initials(user.name)}</bdi>
                       </span>
                       <span className="cas-row-main">
-                        <span className="cas-row-name">{user.name}</span>
+                        <span className="cas-row-name" dir="auto">{user.name}</span>
                         <span className="cas-row-detail">
-                          <span className="cas-row-meta">{user.job?.name ?? '—'}</span>
+                          <span className="cas-row-meta"><bdi dir="auto">{user.job?.name ?? '—'}</bdi></span>
                           <span className="cas-meta-dot" />
-                          <span className="cas-row-meta">{user.branch?.name ?? '—'}</span>
+                          <span className="cas-row-meta"><bdi dir="auto">{user.branch?.name ?? '—'}</bdi></span>
                         </span>
                       </span>
                       <span className="cas-row-trailing">
-                        <span className="cas-role-chip">{user.job?.name ?? '—'}</span>
+                        <span className="cas-role-chip" dir="auto">{user.job?.name ?? '—'}</span>
                       </span>
                     </label>
                   );
@@ -507,7 +509,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
                   onClick={() => loadUsers(userTerm.trim(), userPage + 1)}
                   disabled={userLoading || resolving || busy}
                 >
-                  {userLoading ? 'Loading…' : `Load ${userTotal - users.length} more`}
+                  {userLoading ? 'جارٍ التحميل…' : `تحميل المزيد: ${userTotal - users.length} متدرّب`}
                 </button>
               )}
             </div>
@@ -517,7 +519,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
           <div className="cco-groups">
             <section className="cco-group">
               <h3>
-                Branches <span>{branches.length} options</span>
+                الفروع <span>{branches.length} خيار</span>
               </h3>
               <div className="cco-list">
                 {branches.map((branch) => (
@@ -533,18 +535,18 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
                         }))
                       }
                     />
-                    <span>{branch.name}</span>
+                    <span dir="auto">{branch.name}</span>
                   </label>
                 ))}
                 {referenceState === 'loading' && (
-                  <p className="ccm-panel-empty">Loading branches…</p>
+                  <p className="ccm-panel-empty">جارٍ تحميل الفروع…</p>
                 )}
               </div>
             </section>
 
             <section className="cco-group">
               <h3>
-                Job titles <span>{jobs.length} options</span>
+                الوظائف <span>{jobs.length} خيار</span>
               </h3>
               <div className="cco-list">
                 {jobs.map((job) => (
@@ -560,18 +562,18 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
                         }))
                       }
                     />
-                    <span>{job.name}</span>
+                    <span dir="auto">{job.name}</span>
                   </label>
                 ))}
                 {referenceState === 'loading' && (
-                  <p className="ccm-panel-empty">Loading job titles…</p>
+                  <p className="ccm-panel-empty">جارٍ تحميل الوظائف…</p>
                 )}
               </div>
             </section>
 
             <section className="cco-group">
               <h3>
-                Gender <span>{GENDERS.length} options</span>
+                النوع <span>{GENDERS.length} خيار</span>
               </h3>
               <div className="cco-list">
                 {GENDERS.map((gender) => (
@@ -587,7 +589,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
                         }))
                       }
                     />
-                    <span className="cco-gender">{gender.toLowerCase()}</span>
+                    <span className="cco-gender">{gender === 'MALE' ? 'ذكر' : 'أنثى'}</span>
                   </label>
                 ))}
               </div>
@@ -595,8 +597,8 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
           </div>
 
           <p className="cco-note">
-            Groups are resolved into active students when you assign. Up to {ASSIGN_BATCH_SIZE}{' '}
-            students can be assigned in one operation. Categories and specific users are combined.
+            تُحدَّد قائمة المتدرّبين النشطين في المجموعات عند التعيين. الحد الأقصى {ASSIGN_BATCH_SIZE}{' '}
+            متدرّب في العملية الواحدة. تُدمج الفئات مع المتدرّبين المحدّدين فرديًا.
           </p>
 
           {(userError || referenceError) && (
@@ -611,18 +613,36 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
             <span className="cas-footer-dot" />
             <span>
               {totalSelected > 0
-                ? `${totalSelected} selection${totalSelected === 1 ? '' : 's'}`
-                : 'No selection yet'}
+                ? `${totalSelected} اختيار`
+                : 'لم يُحدَّد أي اختيار بعد'}
             </span>
           </div>
           <div className="cas-footer-actions">
+            {target && target.kind === 'course' && (
+              <div className="cas-skipping-toggle">
+                <label className="cas-skipping-label">تخطي الفيديو:</label>
+                <button
+                  type="button"
+                  className={`cas-switch ${skippingPolicy === 'ALLOWED' ? 'is-on' : 'is-off'}`}
+                  onClick={() => setSkippingPolicy(skippingPolicy === 'ALLOWED' ? 'NOT_ALLOWED' : 'ALLOWED')}
+                  disabled={busy || resolving}
+                  title={skippingPolicy === 'ALLOWED' ? 'تخطي الفيديو مسموح — يمكن للمتدرّبين التقديم والترجيع في الفيديو' : 'تخطي الفيديو غير مسموح'}
+                  aria-label="تبديل السماح بتخطي الفيديو"
+                >
+                  <span className="cas-switch-handle" />
+                </button>
+                <span className={`cas-switch-status ${skippingPolicy === 'ALLOWED' ? 'status-allowed' : 'status-blocked'}`}>
+                  {skippingPolicy === 'ALLOWED' ? 'مسموح' : 'غير مسموح'}
+                </span>
+              </div>
+            )}
             <button
               type="button"
               className="cas-btn cas-btn-secondary"
               onClick={handleCancel}
               disabled={busy || resolving}
             >
-              Cancel
+              إلغاء
             </button>
             <button
               type="button"
@@ -631,7 +651,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
               disabled={!totalSelected || busy || resolving}
             >
               <Icon name="check" />
-              <span>{busy ? progress : resolving ? 'Resolving…' : 'Assign'}</span>
+              <span>{busy ? progress : resolving ? 'جارٍ تحديد المتدرّبين…' : 'تعيين'}</span>
             </button>
           </div>
         </footer>

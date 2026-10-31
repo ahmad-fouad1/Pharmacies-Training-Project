@@ -1,10 +1,12 @@
-import { Prisma, type AssignmentStatus } from "@prisma/client";
+import { Prisma } from "@prisma/client";
 
 import { addDays, parseDateOnly, toDateOnly, todayUtc } from "../../lib/dates";
 import { newId } from "../../lib/ids";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
+import { LEARNER_PRISMA_ROLES } from "../../lib/roles";
 import { AppError } from "../../middleware/error";
+import { sendPushNotification } from "../notifications/notifications.service";
 import type {
   AssignByInput,
   PathCreateInput,
@@ -14,13 +16,6 @@ import type {
 } from "./path.schemas";
 import type { StudentFilterQuery } from "../students/student.schemas";
 import { studentSelect, studentWhere } from "../students/student.service";
-
-const STATUS_PRIORITY: Record<AssignmentStatus, number> = {
-  IN_PROGRESS: 0,
-  NOT_STARTED: 1,
-  COMPLETED: 2,
-  CANCELLED: 3,
-};
 
 function laterDay(a: string, b: string): string {
   return a >= b ? a : b;
@@ -170,7 +165,7 @@ export async function getPathById(id: string) {
     stats.notStarted += bucket.NOT_STARTED ?? 0;
     stats.inProgress += bucket.IN_PROGRESS ?? 0;
     stats.completed += bucket.COMPLETED ?? 0;
-    stats.cancelled += bucket.CANCELLED ?? 0;
+    // hidden assignments are filtered out and not counted
   }
 
   return {
@@ -319,7 +314,7 @@ export async function setPathCourses(id: string, input: SetPathCoursesInput) {
           learning_path_course_id: { in: removedRowIds },
           status: { in: ["NOT_STARTED", "IN_PROGRESS"] },
         },
-        data: { status: "CANCELLED" },
+        data: { hidden: true },
       });
 
       cancelledAssignments = cancel.count;
@@ -416,11 +411,12 @@ export async function setPathCourses(id: string, input: SetPathCoursesInput) {
 }
 
 /**
- * Syncs a path onto students. Existing course assignments are never duplicated
- * or reset: a non-cancelled assignment for a course is re-linked to the path
- * and keeps its status and dates, a cancelled one is revived with a fresh
- * schedule, and a course already owned by another path is skipped and reported
- * with that path's name. Only courses with no assignment yet create new rows.
+ * Syncs a path onto active students and managers. A learner holds one row per
+ * course, so an existing assignment is never duplicated or reset: it is attached
+ * to the path and keeps its status, dates and work — whether hidden or visible.
+ * Only courses with no assignment yet create new rows, and a course actively
+ * owned by another path is skipped and reported with that path's name. The
+ * user/path enrollment row is written even when the pass links no course.
  * Each student is processed in its own transaction so one bad user never rolls
  * back the others.
  */
@@ -459,7 +455,7 @@ export async function assignPathToStudents(
   const uniqueUserIds = [...new Set(userIds)];
   const users = await prisma.user.findMany({
     where: { id: { in: uniqueUserIds } },
-    select: { id: true, name: true },
+    select: { id: true, name: true, role: true, status: true },
   });
 
   const knownUserIds = new Set(users.map((u) => u.id));
@@ -472,6 +468,21 @@ export async function assignPathToStudents(
     );
   }
 
+  // Coursework only makes sense for a learner who can sign in: an admin or a
+  // suspended account would collect assignments nobody can open.
+  const notAssignable = users.filter(
+    (u) => !LEARNER_PRISMA_ROLES.includes(u.role) || u.status !== "ACTIVE",
+  );
+  if (notAssignable.length > 0) {
+    throw new AppError(
+      400,
+      "USER_NOT_ASSIGNABLE",
+      `Only active students and managers can be assigned a learning path. Offenders: ${notAssignable
+        .map((u) => `${u.name} (${u.role}, ${u.status})`)
+        .join(", ")}.`,
+    );
+  }
+
   const startDate = startDateInput ?? todayUtc();
   const courseIds = orderedCourses.map((entry) => entry.course.id);
 
@@ -480,7 +491,7 @@ export async function assignPathToStudents(
     | {
         courseId: string;
         title: string;
-        outcome: "SCHEDULED" | "REVIVED";
+        outcome: "SCHEDULED";
         startDate: string;
         dueDate: string;
       }
@@ -495,14 +506,6 @@ export async function assignPathToStudents(
       };
   type Action =
     | { type: "create"; entry: PathCourse; duration: number; start: string; due: string }
-    | {
-        type: "revive";
-        rowId: string;
-        entry: PathCourse;
-        duration: number;
-        start: string;
-        due: string;
-      }
     | { type: "link"; rowId: string; entry: PathCourse };
 
   const results: Array<{
@@ -512,7 +515,6 @@ export async function assignPathToStudents(
     finalDueDate: string;
     scheduled: number;
     linked: number;
-    revived: number;
     alreadyInPath: number;
     conflicts: number;
     courses: Outcome[];
@@ -527,7 +529,6 @@ export async function assignPathToStudents(
         select: {
           id: true,
           course_id: true,
-          status: true,
           due_date: true,
           learning_path_id: true,
           learning_path_course_id: true,
@@ -535,12 +536,9 @@ export async function assignPathToStudents(
         },
       });
 
-      const rowsByCourse = new Map<string, typeof existingRows>();
-      for (const row of existingRows) {
-        const bucket = rowsByCourse.get(row.course_id) ?? [];
-        bucket.push(row);
-        rowsByCourse.set(row.course_id, bucket);
-      }
+      // A learner holds at most one row per course, enforced by the
+      // unique_assignment_user_course index.
+      const rowByCourse = new Map(existingRows.map((row) => [row.course_id, row]));
 
       const conflictPathIds = [
         ...new Set(
@@ -564,10 +562,29 @@ export async function assignPathToStudents(
           : [];
       const conflictPathNames = new Map(conflictPaths.map((p) => [p.id, p.name]));
 
-      const enrollment = await tx.userLearningPath.findFirst({
-        where: { user_id: userId, learning_path_id: id },
+      // The enrollment is written before the course walk: it records that this
+      // learner was given the path, even when every course of the pass turns out
+      // to be already linked or owned by another path.
+      const priorEnrollment = await tx.userLearningPath.findUnique({
+        where: {
+          user_id_learning_path_id: { user_id: userId, learning_path_id: id },
+        },
         select: { id: true },
       });
+      const newEnrollment = priorEnrollment === null;
+      const userLearningPathId = newEnrollment
+        ? (
+            await tx.userLearningPath.create({
+              data: {
+                id: newId(),
+                user_id: userId,
+                learning_path_id: id,
+                assigned_at: parseDateOnly(startDate),
+              },
+              select: { id: true },
+            })
+          ).id
+        : priorEnrollment.id;
 
       const outcomes: Outcome[] = [];
       const actions: Action[] = [];
@@ -577,23 +594,22 @@ export async function assignPathToStudents(
       for (const entry of orderedCourses) {
         const courseId = entry.course.id;
         const title = entry.course.title;
-        const candidates = rowsByCourse.get(courseId) ?? [];
+        const row = rowByCourse.get(courseId);
 
-        const activePathLink = candidates.find(
-          (row) =>
-            row.learning_path_course_id !== null &&
-            row.learning_path_course_removed_at === null,
-        );
-
-        if (activePathLink) {
-          const due = toDateOnly(activePathLink.due_date);
+        // A row actively owned by a path is left to that path.
+        if (
+          row &&
+          row.learning_path_course_id !== null &&
+          row.learning_path_course_removed_at === null
+        ) {
+          const due = toDateOnly(row.due_date);
           finalDue = laterDay(finalDue, due);
           cursor = laterDay(cursor, addDays(due, 1));
 
-          if (activePathLink.learning_path_id === id) {
+          if (row.learning_path_id === id) {
             outcomes.push({ courseId, title, outcome: "ALREADY_IN_PATH" });
           } else {
-            const otherPathId = activePathLink.learning_path_id ?? "";
+            const otherPathId = row.learning_path_id ?? "";
             outcomes.push({
               courseId,
               title,
@@ -605,53 +621,32 @@ export async function assignPathToStudents(
           continue;
         }
 
-        const duration = Math.max(
-          1,
-          entry.duration_days ?? entry.course.default_duration_days,
-        );
-        const kept = [...candidates].sort(
-          (a, b) => STATUS_PRIORITY[a.status] - STATUS_PRIORITY[b.status],
-        )[0];
-
-        if (kept && kept.status !== "CANCELLED") {
-          // Preserve the existing assignment exactly as-is; only attach the
-          // path relationship for administrative reporting.
-          const due = toDateOnly(kept.due_date);
-          actions.push({ type: "link", rowId: kept.id, entry });
+        if (row) {
+          // The course is already assigned, so only the path columns are
+          // attached: status, dates and any work already done stay untouched,
+          // hidden rows included.
+          const due = toDateOnly(row.due_date);
+          actions.push({ type: "link", rowId: row.id, entry });
           outcomes.push({ courseId, title, outcome: "LINKED", dueDate: due });
           finalDue = laterDay(finalDue, due);
           cursor = laterDay(cursor, addDays(due, 1));
           continue;
         }
 
+        const duration = Math.max(
+          1,
+          entry.duration_days ?? entry.course.default_duration_days,
+        );
         const start = cursor;
         const due = addDays(start, duration - 1);
-        if (kept) {
-          actions.push({
-            type: "revive",
-            rowId: kept.id,
-            entry,
-            duration,
-            start,
-            due,
-          });
-          outcomes.push({
-            courseId,
-            title,
-            outcome: "REVIVED",
-            startDate: start,
-            dueDate: due,
-          });
-        } else {
-          actions.push({ type: "create", entry, duration, start, due });
-          outcomes.push({
-            courseId,
-            title,
-            outcome: "SCHEDULED",
-            startDate: start,
-            dueDate: due,
-          });
-        }
+        actions.push({ type: "create", entry, duration, start, due });
+        outcomes.push({
+          courseId,
+          title,
+          outcome: "SCHEDULED",
+          startDate: start,
+          dueDate: due,
+        });
         finalDue = laterDay(finalDue, due);
         cursor = addDays(due, 1);
       }
@@ -662,21 +657,6 @@ export async function assignPathToStudents(
           outcomes,
           finalDue,
         };
-      }
-
-      const newEnrollment = !enrollment;
-      let userLearningPathId = enrollment?.id;
-      if (!userLearningPathId) {
-        const created = await tx.userLearningPath.create({
-          data: {
-            id: newId(),
-            user_id: userId,
-            learning_path_id: id,
-            assigned_at: parseDateOnly(startDate),
-          },
-          select: { id: true },
-        });
-        userLearningPathId = created.id;
       }
 
       for (const action of actions) {
@@ -693,32 +673,21 @@ export async function assignPathToStudents(
           continue;
         }
 
-        const schedule = {
-          user_learning_path_id: userLearningPathId,
-          learning_path_id: id,
-          learning_path_course_id: action.entry.id,
-          learning_path_course_removed_at: null,
-          duration_days: action.duration,
-          start_date: parseDateOnly(action.start),
-          due_date: parseDateOnly(action.due),
-          status: "NOT_STARTED" as const,
-        };
-
-        if (action.type === "revive") {
-          await tx.userCourseAssignment.update({
-            where: { id: action.rowId },
-            data: { ...schedule, started_at: null, completed_at: null },
-          });
-        } else {
-          await tx.userCourseAssignment.create({
-            data: {
-              id: newId(),
-              user_id: userId,
-              course_id: action.entry.course.id,
-              ...schedule,
-            },
-          });
-        }
+        await tx.userCourseAssignment.create({
+          data: {
+            id: newId(),
+            user_id: userId,
+            course_id: action.entry.course.id,
+            user_learning_path_id: userLearningPathId,
+            learning_path_id: id,
+            learning_path_course_id: action.entry.id,
+            learning_path_course_removed_at: null,
+            duration_days: action.duration,
+            start_date: parseDateOnly(action.start),
+            due_date: parseDateOnly(action.due),
+            status: "NOT_STARTED",
+          },
+        });
       }
 
       return {
@@ -728,11 +697,22 @@ export async function assignPathToStudents(
       };
     });
 
-    const counts = { scheduled: 0, linked: 0, revived: 0, alreadyInPath: 0, conflicts: 0 };
+    // Courses the learner can now see: a fresh schedule or a course attached to
+    // the path. Hidden rows stay hidden, so no notification for those.
+    for (const item of outcome.outcomes) {
+      if (item.outcome === "SCHEDULED" || item.outcome === "LINKED") {
+        await sendPushNotification(
+          userId,
+          "كورس جديد اتضاف لك",
+          `تم إضافة كورس ${item.title} لك، وآخر موعد لتسليمه هو ${item.dueDate}.`,
+        );
+      }
+    }
+
+    const counts = { scheduled: 0, linked: 0, alreadyInPath: 0, conflicts: 0 };
     for (const item of outcome.outcomes) {
       if (item.outcome === "SCHEDULED") counts.scheduled += 1;
       else if (item.outcome === "LINKED") counts.linked += 1;
-      else if (item.outcome === "REVIVED") counts.revived += 1;
       else if (item.outcome === "ALREADY_IN_PATH") counts.alreadyInPath += 1;
       else counts.conflicts += 1;
     }
@@ -751,7 +731,6 @@ export async function assignPathToStudents(
     (acc, item) => {
       acc.scheduledCourses += item.scheduled;
       acc.linkedCourses += item.linked;
-      acc.revivedCourses += item.revived;
       acc.alreadyInPathCourses += item.alreadyInPath;
       acc.conflicts += item.conflicts;
       return acc;
@@ -762,7 +741,6 @@ export async function assignPathToStudents(
       unchangedUsers: results.filter((r) => r.status === "NO_CHANGES").length,
       scheduledCourses: 0,
       linkedCourses: 0,
-      revivedCourses: 0,
       alreadyInPathCourses: 0,
       conflicts: 0,
     },
@@ -778,10 +756,10 @@ export async function assignPathToStudents(
 }
 
 /**
- * Assigns a path to every ACTIVE STUDENT matching the given profile filters.
- * Filter types combine with AND (gender AND jobs AND branches); values inside
- * jobNames/branchNames combine with OR. Names are matched case-insensitively
- * and must all exist.
+ * Assigns a path to every active student or manager matching the given profile
+ * filters. Filter types combine with AND (gender AND jobs AND branches); values
+ * inside jobNames/branchNames combine with OR. Names are matched
+ * case-insensitively and must all exist.
  */
 export async function assignPathByFilters(input: AssignByInput) {
   const path = await requirePath(input.learningPathId);
@@ -824,7 +802,7 @@ export async function assignPathByFilters(input: AssignByInput) {
 
   const students = await prisma.user.findMany({
     where: {
-      role: "STUDENT",
+      role: { in: [...LEARNER_PRISMA_ROLES] },
       status: "ACTIVE",
       ...(input.gender ? { gender: input.gender } : {}),
       ...(jobs.length > 0 ? { jobId: { in: jobs.map((job) => job.id) } } : {}),

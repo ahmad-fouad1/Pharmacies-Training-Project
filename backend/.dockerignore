@@ -1,0 +1,12 @@
+node_modules
+dist
+uploads
+.env
+.env.*
+*.log
+tmp-*.ts
+tests
+# Test-only: imports ../tests/test-db-url, which is not part of the image.
+scripts/provision-test-db.ts
+Dockerfile
+.dockerignore
