@@ -8,7 +8,7 @@ on:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu24
 
     steps:
       - name: Deploy to VPS
@@ -23,8 +23,8 @@ jobs:
             cd /opt/company-training
 
             echo "Pulling latest code..."
-            git fetch origin arabic/main
-            git reset --hard origin/arabic/main
+            git fetch origin arabic/branch
+            git reset --hard origin/arabic/branch
 
             echo "Rebuilding and restarting containers..."
             docker compose -f deploy/docker-compose.prod.yml up -d --build
