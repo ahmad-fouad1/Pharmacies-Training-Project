@@ -20,6 +20,15 @@ const MAX_SUBMISSION_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
 const SEEK_TOLERANCE_SECONDS = 1;
 
+/**
+ * Browsers expose the microphone only in a secure context, so plain HTTP hides
+ * `navigator.mediaDevices` entirely — no code here can bring it back, the only
+ * honest move is to name the real cause instead of blaming the browser.
+ */
+const INSECURE_CONTEXT = !window.isSecureContext;
+const RECORDER_MISSING =
+  !navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined';
+
 const STATUS_META: Record<AssignmentStatus, { label: string; tone: string }> = {
   NOT_STARTED: { label: 'لم تبدأ', tone: 'not-started' },
   IN_PROGRESS: { label: 'قيد التنفيذ', tone: 'in-progress' },
@@ -439,6 +448,7 @@ export default function StudentAssignment() {
   const canPlayMedia = Boolean(media) && (inProgress || detail.status === 'COMPLETED');
   const existing = detail.submission.attachments;
   const hasImageUpload = existing.some((attachment) => attachment.type === 'IMAGE');
+  const hasVoiceUpload = existing.some((attachment) => attachment.type === 'VOICE');
   // The 5 MB budget belongs to the whole submission, not to one request, so
   // already-stored files count against it too.
   const storedBytes = existing.reduce((total, item) => total + item.fileSizeBytes, 0);
@@ -498,7 +508,11 @@ export default function StudentAssignment() {
   };
 
   const startRecording = async () => {
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+    if (INSECURE_CONTEXT) {
+      show('الاتصال غير آمن (HTTP) — التسجيل الصوتي لا يعمل إلا عبر HTTPS أو localhost.', 'error');
+      return;
+    }
+    if (RECORDER_MISSING) {
       show('التسجيل الصوتي غير مدعوم في هذا المتصفّح.', 'error');
       return;
     }
@@ -576,6 +590,42 @@ export default function StudentAssignment() {
       });
     }
     if (accepted.length > 0) setUploadDrafts((current) => [...current, ...accepted]);
+  };
+
+  const pickVoiceFile = (files: FileList | null) => {
+    const file = files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('audio/')) {
+      show(`الملف \u2068${file.name}\u2069 ليس ملفًا صوتيًا.`, 'error');
+      return;
+    }
+    if (hasVoiceUpload) {
+      show('يوجد تسجيل صوتي محفوظ — احذفه أولًا قبل رفع تسجيل آخر.', 'error');
+      return;
+    }
+    // A new pick replaces the draft voice, so only the images held back
+    // reduce the space available to it.
+    const imageBytes = uploadDrafts
+      .filter((item) => item.type === 'IMAGE')
+      .reduce((total, item) => total + item.file.size, 0);
+    if (storedBytes + imageBytes + file.size > MAX_SUBMISSION_BYTES) {
+      show(
+        `يتجاوز هذا الملف الحد الأقصى لحجم التسليم البالغ ${formatBytes(MAX_SUBMISSION_BYTES)} — ` +
+          `المتبقي ${formatBytes(Math.max(MAX_SUBMISSION_BYTES - storedBytes - imageBytes, 0))}.`,
+        'error',
+      );
+      return;
+    }
+    setUploadDrafts((current) => [
+      ...current.filter((item) => item.type !== 'VOICE'),
+      {
+        id: localId(),
+        type: 'VOICE',
+        fileName: file.name,
+        mimeType: file.type,
+        file,
+      },
+    ]);
   };
 
   const saveSubmission = async () => {
@@ -961,7 +1011,7 @@ export default function StudentAssignment() {
                 <p>
                   {detail.submission.submitted
                     ? `تم التسليم ${detail.submission.submittedAt ? formatDateTime(detail.submission.submittedAt) : ''}`
-                    : 'ارفع صور عملك وأضف تسجيلًا صوتيًا اختياريًا.'}
+                    : 'ارفع صورة واحدة وتسجيلًا صوتيًا واحدًا على الأقل لتتمكن من إنهاء الكورس.'}
                 </p>
               </div>
             </div>
@@ -1031,18 +1081,41 @@ export default function StudentAssignment() {
                         }}
                       />
                     </label>
-                    {recording ? (
-                      <button type="button" className="sp-record-button is-recording" onClick={stopRecording}>
-                        <span className="sp-record-dot" />
-                        إيقاف · {recordingSeconds} ثانية
-                      </button>
-                    ) : (
-                      <button type="button" className="sp-record-button" onClick={() => void startRecording()}>
-                        <Icon name="mic" />
-                        تسجيل صوتي
-                      </button>
-                    )}
+                    {!hasVoiceUpload &&
+                      (recording ? (
+                        <button type="button" className="sp-record-button is-recording" onClick={stopRecording}>
+                          <span className="sp-record-dot" />
+                          إيقاف · {recordingSeconds} ثانية
+                        </button>
+                      ) : (
+                        <>
+                          <button type="button" className="sp-record-button" onClick={() => void startRecording()}>
+                            <Icon name="mic" />
+                            تسجيل صوتي
+                          </button>
+                          <label className="sp-upload-button">
+                            <Icon name="mic" />
+                            رفع ملف صوتي
+                            <input
+                              type="file"
+                              accept="audio/*"
+                              hidden
+                              onChange={(event) => {
+                                pickVoiceFile(event.target.files);
+                                event.target.value = '';
+                              }}
+                            />
+                          </label>
+                        </>
+                      ))}
                   </div>
+
+                  {hasVoiceUpload && (
+                    <p className="sp-upload-hint">
+                      <Icon name="mic" />
+                      لديك تسجيل صوتي محفوظ — احذفه من القائمة أعلاه إذا أردت استبداله بآخر.
+                    </p>
+                  )}
 
                   <p className="sp-upload-hint">
                     <Icon name="info" />
@@ -1061,7 +1134,9 @@ export default function StudentAssignment() {
                             <strong title={draft.fileName} dir="auto">{draft.fileName}</strong>
                             <span>
                               {draft.type === 'VOICE'
-                                ? `تسجيل صوتي · ${draft.durationSeconds ?? 0} ثانية · ${formatBytes(draft.file.size)}`
+                                ? draft.durationSeconds
+                                  ? `تسجيل صوتي · ${draft.durationSeconds} ثانية · ${formatBytes(draft.file.size)}`
+                                  : `ملف صوتي · ${formatBytes(draft.file.size)}`
                                 : `صورة · ${formatBytes(draft.file.size)}`}
                             </span>
                           </div>
@@ -1145,6 +1220,10 @@ export default function StudentAssignment() {
                   <li className={hasImageUpload ? 'is-done' : ''}>
                     <Icon name={hasImageUpload ? 'check' : 'clock'} />
                     <span>سلّم عملك مع صورة واحدة على الأقل</span>
+                  </li>
+                  <li className={hasVoiceUpload ? 'is-done' : ''}>
+                    <Icon name={hasVoiceUpload ? 'check' : 'clock'} />
+                    <span>سلّم تسجيلًا صوتيًا واحدًا على الأقل</span>
                   </li>
                 </ul>
 

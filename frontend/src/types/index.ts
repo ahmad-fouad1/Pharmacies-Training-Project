@@ -330,6 +330,7 @@ export interface CompletionEvaluation {
     videoFinished: boolean;
     submissionRecorded: boolean;
     imageUploaded: boolean;
+    voiceUploaded: boolean;
   };
   missing: string[];
 }

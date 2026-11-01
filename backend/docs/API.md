@@ -467,6 +467,8 @@ student, also carries `videoEndedAt` and `completedLate`.
   2. `videoEndedAt` is set;
   3. a submission record exists for this student and course;
   4. that submission holds at least one `IMAGE` attachment (a voice-only
+     submission is not enough);
+  5. that submission holds at least one `VOICE` attachment (an image-only
      submission is not enough).
 
   The average question score is **not** a completion rule. `scorePercent` is
@@ -481,7 +483,7 @@ student, also carries `videoEndedAt` and `completedLate`.
 {
   "evaluation": { "completed": false, "scorePercent": 48.5,
     "checks": { "videoFinished": true, "submissionRecorded": true,
-                "imageUploaded": false },
+                "imageUploaded": false, "voiceUploaded": true },
     "missing": ["Your submission needs at least one image file."] }
 }
 ```
@@ -550,7 +552,10 @@ are `0` when their denominator is empty.
 One submission per student per course. Uploads are **`multipart/form-data`** —
 there is no JSON attachment payload, and a submission always holds **at least one
 file**. The part a file arrives in decides its type: `images` takes **up to 10
-files per request**, `voice` **one per request**. One rule is instead measured
+files per request**, `voice` **one per request**, and a submission may hold
+**at most one `VOICE` attachment in total** — uploading a second recording is
+rejected with `409 VOICE_ALREADY_UPLOADED` until the existing one is deleted.
+One rule is instead measured
 across requests — every byte the submission holds, already stored plus incoming,
 must fit a single **5 MB budget** (`MAX_SUBMISSION_BYTES`). Counts are per
 request and size is per submission because uploads append to what is already
@@ -860,6 +865,7 @@ expire; tokens are stateless JWTs.
 | `COURSE_NOT_AVAILABLE` | 409 | Start on unpublished course |
 | `SUBMISSION_NOT_FOUND` | 404 | No submission for this student/course |
 | `SUBMISSION_ALREADY_REVIEWED` | 409 | Submit/delete after review |
+| `VOICE_ALREADY_UPLOADED` | 409 | A second `VOICE` upload while the submission already holds one |
 | `ATTACHMENT_NOT_FOUND` | 404 | Attachment not part of this submission (preview: not the caller's own file) |
 | `ATTACHMENT_FILE_MISSING` | 404 | Attachment row points at a file that is gone from `UPLOAD_DIR` |
 | `ATTACHMENT_TOO_LARGE` | 413 | Files exceed the 5 MB `MAX_SUBMISSION_BYTES` budget for the submission |

@@ -62,6 +62,7 @@ export const arabicErrorMessages: Readonly<Record<string, string>> = {
   // ---- Submissions & attachments ------------------------------------------
   SUBMISSION_NOT_FOUND: 'لم يتم العثور على التسليم.',
   SUBMISSION_ALREADY_REVIEWED: 'تمت مراجعة هذا التسليم ولا يمكن تعديله.',
+  VOICE_ALREADY_UPLOADED: 'يوجد تسجيل صوتي محفوظ لهذا التسليم — احذفه أولًا قبل رفع تسجيل آخر.',
   ATTACHMENT_NOT_FOUND: 'لم يتم العثور على المرفق في هذا التسليم.',
   ATTACHMENT_FILE_MISSING: 'ملف هذا المرفق غير موجود على الخادم.',
   ATTACHMENT_TOO_LARGE: 'حجم المرفقات يتجاوز الحد المسموح لكل تسليم.',

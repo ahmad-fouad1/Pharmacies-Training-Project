@@ -1128,7 +1128,7 @@ async function evaluateCompletion(userId: string, assignment: StudentAssignmentR
     where: { userId_courseId: { userId, courseId: assignment.course_id } },
     select: {
       id: true,
-      attachments: { where: { type: "IMAGE" }, select: { id: true } },
+      attachments: { select: { id: true, type: true } },
     },
   });
 
@@ -1138,16 +1138,21 @@ async function evaluateCompletion(userId: string, assignment: StudentAssignmentR
       ? null
       : answers.reduce((total, answer) => total + (answer.score ?? 0), 0) / questions.length;
 
+  const imageCount = submission?.attachments.filter((item) => item.type === "IMAGE").length ?? 0;
+  const voiceCount = submission?.attachments.filter((item) => item.type === "VOICE").length ?? 0;
+
   const checks = {
     videoFinished: assignment.video_ended_at !== null,
     submissionRecorded: submission !== null,
-    imageUploaded: (submission?.attachments.length ?? 0) > 0,
+    imageUploaded: imageCount > 0,
+    voiceUploaded: voiceCount > 0,
   };
 
   const missing: string[] = [];
   if (!checks.videoFinished) missing.push("Watch the lesson video to its end first.");
   if (!checks.submissionRecorded) missing.push("Submit your course work before finishing.");
   if (!checks.imageUploaded) missing.push("Your submission needs at least one image file.");
+  if (!checks.voiceUploaded) missing.push("Your submission needs at least one voice recording.");
 
   return { completed: missing.length === 0, scorePercent, checks, missing };
 }

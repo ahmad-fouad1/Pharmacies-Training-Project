@@ -1981,7 +1981,10 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: ASSIGNMENT_NOT_IN_PROGRESS or SUBMISSION_ALREADY_REVIEWED.
+          description: >-
+            ASSIGNMENT_NOT_IN_PROGRESS, SUBMISSION_ALREADY_REVIEWED or
+            VOICE_ALREADY_UPLOADED (a second voice while the submission already
+            holds one).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -3221,7 +3224,8 @@ components:
             videoFinished: { type: boolean }
             submissionRecorded: { type: boolean }
             imageUploaded: { type: boolean }
-          required: [videoFinished, submissionRecorded, imageUploaded]
+            voiceUploaded: { type: boolean }
+          required: [videoFinished, submissionRecorded, imageUploaded, voiceUploaded]
         missing:
           type: array
           description: Student-facing reasons, empty when completed.

@@ -250,7 +250,11 @@ export async function submitMyAssignment(
 
   const existing = await prisma.courseSubmission.findUnique({
     where: { userId_courseId: { userId, courseId: assignment.course_id } },
-    select: { id: true, status: true },
+    select: {
+      id: true,
+      status: true,
+      attachments: { where: { type: "VOICE" }, select: { id: true } },
+    },
   });
 
   if (existing?.status === "REVIEWED") {
@@ -258,6 +262,16 @@ export async function submitMyAssignment(
       409,
       "SUBMISSION_ALREADY_REVIEWED",
       "This submission has been reviewed and can no longer be changed.",
+    );
+  }
+
+  // The per-request count allows one VOICE, but uploads are additive — without
+  // this guard repeated uploads could stack several recordings on one submission.
+  if (attachments.some((item) => item.type === "VOICE") && (existing?.attachments.length ?? 0) > 0) {
+    throw new AppError(
+      409,
+      "VOICE_ALREADY_UPLOADED",
+      "A submission holds at most one voice recording. Delete the existing one before uploading another.",
     );
   }
 
