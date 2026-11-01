@@ -73,45 +73,123 @@ function stateFromAutoAssign(autoAssign: PathAutoAssign): AutoAssignState {
   return state;
 }
 
+const GENDER_OPTIONS: Array<{ value: AutoAssignState['gender']; label: string }> = [
+  { value: '', label: 'أي جنس' },
+  { value: 'MALE', label: 'ذكر' },
+  { value: 'FEMALE', label: 'أنثى' },
+];
+
+/** Short audience description, e.g. "الذكور أو أصحاب وظيفة صيدلي". */
+function summarizeAutoAssign(autoAssign: PathAutoAssign, jobs: ReferenceItem[]): string {
+  if (!autoAssign.enabled) return 'معطّل';
+  const parts: string[] = [];
+  const gender = autoAssign.rules.find((rule) => rule.kind === 'GENDER');
+  if (gender?.value === 'MALE') parts.push('الذكور');
+  if (gender?.value === 'FEMALE') parts.push('الإناث');
+  const jobIds = autoAssign.rules
+    .filter((rule) => rule.kind === 'JOB')
+    .map((rule) => rule.value);
+  if (jobIds.length > 0) {
+    const names = jobIds
+      .map((id) => jobs.find((job) => job.id === id)?.name)
+      .filter((name): name is string => Boolean(name));
+    parts.push(names.length > 0 ? `أصحاب وظيفة ${names.join('، ')}` : 'أصحاب وظائف محددة');
+  }
+  if (parts.length === 0) return 'كل المتدرّبين الجدد';
+  return parts.join(' أو ');
+}
+
 function AutoAssignEditor({
   value,
   onChange,
   jobs,
+  onSave,
+  dirty = false,
 }: {
   value: AutoAssignState;
   onChange: (next: AutoAssignState) => void;
   jobs: ReferenceItem[];
+  /** Present only in the manage dialog, where the path already exists. */
+  onSave?: () => Promise<void>;
+  dirty?: boolean;
 }) {
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState(false);
+  const savedTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+    },
+    [],
+  );
+
+  const change = (next: AutoAssignState) => {
+    setSaved(false);
+    onChange(next);
+  };
+
+  const save = async () => {
+    if (!onSave || busy || saved) return;
+    setBusy(true);
+    try {
+      await onSave();
+      setSaved(true);
+      if (savedTimer.current !== null) window.clearTimeout(savedTimer.current);
+      savedTimer.current = window.setTimeout(() => setSaved(false), 1800);
+    } catch {
+      // The caller surfaces the error toast.
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const audience = summarizeAutoAssign({ enabled: true, rules: autoRulesFromState(value) }, jobs);
   return (
-    <div className={`lp-auto-section${value.enabled ? ' is-enabled' : ''}`}>
-      <label className="lp-auto-toggle">
-        <input
-          type="checkbox"
-          checked={value.enabled}
-          onChange={(event) => onChange({ ...value, enabled: event.target.checked })}
-        />
-        <span>
+    <div
+      className={`lp-auto-section${value.enabled ? ' is-enabled' : ''}${saved ? ' is-just-saved' : ''}`}
+    >
+      <div className="lp-auto-head">
+        <div className="lp-auto-copy">
           <strong>إسناد تلقائي للمتدرّبين الجدد</strong>
-          <small>يُسنَد المسار تلقائيًا عند قبول حساب جديد إذا طابق المتدرّب الشروط أدناه.</small>
-        </span>
-      </label>
+          <small>
+            {value.enabled
+              ? 'عند قبول حساب جديد يُسنَد المسار تلقائيًا لمن يطابق الشروط أدناه.'
+              : 'معطّل — لن يُسنَد المسار لأي متدرّب جديد تلقائيًا.'}
+          </small>
+        </div>
+        <label className="lp-auto-switch">
+          <input
+            type="checkbox"
+            checked={value.enabled}
+            onChange={(event) => change({ ...value, enabled: event.target.checked })}
+          />
+          <span className="lp-auto-knob" aria-hidden="true" />
+        </label>
+      </div>
       {value.enabled && (
         <div className="lp-auto-rules">
-          <label className="lp-auto-field">
-            <span>الجنس</span>
-            <select
-              value={value.gender}
-              onChange={(event) =>
-                onChange({ ...value, gender: event.target.value as AutoAssignState['gender'] })
-              }
-            >
-              <option value="">أي جنس — لا يشترط</option>
-              <option value="MALE">ذكر</option>
-              <option value="FEMALE">أنثى</option>
-            </select>
-          </label>
+          <p className="lp-auto-summary">
+            <Icon name="users" />
+            سيُسنَد المسار إلى: {audience}.
+          </p>
           <div className="lp-auto-field">
-            <span>الوظائف</span>
+            <span>الجنس (اختياري)</span>
+            <div className="lp-auto-pills">
+              {GENDER_OPTIONS.map((option) => (
+                <button
+                  key={option.value || 'any'}
+                  type="button"
+                  className={`lp-auto-pill${value.gender === option.value ? ' is-selected' : ''}`}
+                  aria-pressed={value.gender === option.value}
+                  onClick={() => change({ ...value, gender: option.value })}
+                >
+                  {option.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="lp-auto-field">
+            <span>الوظائف (اختياري)</span>
             {jobs.length === 0 ? (
               <small>لا توجد وظائف متاحة للاختيار.</small>
             ) : (
@@ -119,33 +197,41 @@ function AutoAssignEditor({
                 {jobs.map((job) => {
                   const checked = value.jobIds.includes(job.id);
                   return (
-                    <label key={job.id} className="lp-auto-job">
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() =>
-                          onChange({
-                            ...value,
-                            jobIds: checked
-                              ? value.jobIds.filter((id) => id !== job.id)
-                              : [...value.jobIds, job.id],
-                          })
-                        }
-                      />
+                    <button
+                      key={job.id}
+                      type="button"
+                      className={`lp-auto-job${checked ? ' is-selected' : ''}`}
+                      aria-pressed={checked}
+                      onClick={() =>
+                        change({
+                          ...value,
+                          jobIds: checked
+                            ? value.jobIds.filter((id) => id !== job.id)
+                            : [...value.jobIds, job.id],
+                        })
+                      }
+                    >
                       <span dir="auto">{job.name}</span>
-                    </label>
+                    </button>
                   );
                 })}
               </div>
             )}
             <small>يُسنَد المسار إذا طابق المتدرّب الجنس المحدد أو إحدى هذه الوظائف.</small>
           </div>
-          {value.gender === '' && value.jobIds.length === 0 && (
-            <p className="lp-auto-all">
-              <Icon name="users" />
-              بدون شروط: يُسنَد المسار إلى كل المتدرّبين الجدد.
-            </p>
-          )}
+        </div>
+      )}
+      {onSave && (
+        <div className="lp-auto-save-row">
+          <button
+            type="button"
+            className={`button lp-auto-save${saved ? ' is-saved' : dirty ? ' button-accept is-dirty' : ' button-outline'}`}
+            disabled={busy}
+            onClick={() => void save()}
+          >
+            <Icon name={saved ? 'check' : 'save'} />
+            {busy ? 'جارٍ الحفظ…' : saved ? 'تم الحفظ' : 'حفظ الإسناد'}
+          </button>
         </div>
       )}
     </div>
@@ -402,7 +488,11 @@ export default function LearningPaths() {
           ? { enabled: true, rules: autoRulesFromState(autoState) }
           : undefined;
         await api.createLearningPath(value, autoAssign);
-        show(`تم إنشاء «\u2068${value}\u2069». أضف إليه الكورسات الآن.`);
+        show(
+          autoAssign
+            ? `تم إنشاء «\u2068${value}\u2069» · الإسناد التلقائي: ${summarizeAutoAssign(autoAssign, jobs)}. أضف إليه الكورسات الآن.`
+            : `تم إنشاء «\u2068${value}\u2069». أضف إليه الكورسات الآن.`,
+        );
       } else if (nameTarget) {
         await api.renameLearningPath(nameTarget.id, value);
         show('تم تغيير اسم المسار.');
@@ -559,7 +649,7 @@ export default function LearningPaths() {
       }
 
       const parts = describeChanges(changes, orderChanged);
-      if (autoChanged) parts.push('تم تحديث الإسناد التلقائي');
+      if (autoChanged) parts.push(`الإسناد التلقائي: ${summarizeAutoAssign(nextAuto, jobs)}`);
       const summary = parts.length
         ? `تم تحديث المسار · ${parts.join(' · ')}`
         : 'تم حفظ المسار — دون تغييرات.';
@@ -580,6 +670,33 @@ export default function LearningPaths() {
     } finally {
       setManageBusy(false);
     }
+  };
+
+  const autoDirty = useMemo(() => {
+    if (!originalAuto) return false;
+    const next: PathAutoAssign = {
+      enabled: manageAuto.enabled,
+      rules: autoRulesFromState(manageAuto),
+    };
+    return (
+      next.enabled !== originalAuto.enabled ||
+      JSON.stringify(next.rules) !== JSON.stringify(originalAuto.rules)
+    );
+  }, [manageAuto, originalAuto]);
+
+  const saveManageAuto = async () => {
+    const nextAuto: PathAutoAssign = {
+      enabled: manageAuto.enabled,
+      rules: autoRulesFromState(manageAuto),
+    };
+    try {
+      await api.setPathAutoAssign(manageId, nextAuto);
+    } catch (err) {
+      show(err instanceof Error ? err.message : 'تعذّر حفظ الإسناد التلقائي.', 'error');
+      throw err;
+    }
+    setOriginalAuto(nextAuto);
+    notifyDataChanged();
   };
 
   const clearFilters = () => {
@@ -706,7 +823,12 @@ export default function LearningPaths() {
                               ? 'لا توجد كورسات بعد'
                               : plural(path.courseCount, 'الكورسات')}
                             {path.autoAssign.enabled && (
-                              <em className="lp-auto-tag">إسناد تلقائي</em>
+                              <em
+                                className="lp-auto-tag"
+                                title={summarizeAutoAssign(path.autoAssign, jobs)}
+                              >
+                                إسناد تلقائي
+                              </em>
                             )}
                           </span>
                         </div>
@@ -918,7 +1040,13 @@ export default function LearningPaths() {
                 مرتبطة به، لذا أعد الترتيب أو احذف بحذر.
               </p>
 
-              <AutoAssignEditor value={manageAuto} onChange={setManageAuto} jobs={jobs} />
+              <AutoAssignEditor
+                value={manageAuto}
+                onChange={setManageAuto}
+                jobs={jobs}
+                onSave={saveManageAuto}
+                dirty={autoDirty}
+              />
 
               <div className="lp-manage-list">
                 {managed.length === 0 ? (
