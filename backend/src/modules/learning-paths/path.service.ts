@@ -9,6 +9,8 @@ import { AppError } from "../../middleware/error";
 import { sendPushNotification } from "../notifications/notifications.service";
 import type {
   AssignByInput,
+  PathAutoAssignInput,
+  PathAutoRuleInput,
   PathCreateInput,
   PathFilterQuery,
   PathUpdateInput,
@@ -21,11 +23,55 @@ function laterDay(a: string, b: string): string {
   return a >= b ? a : b;
 }
 
-const pathSelect = { id: true, name: true } as const;
+const pathSelect = { id: true, name: true, auto_assign_enabled: true } as const;
 type PathRecord = Prisma.LearningPathGetPayload<{ select: typeof pathSelect }>;
 
 function toPathDto(path: PathRecord) {
   return { ...path };
+}
+
+async function validateAutoRules(rules: PathAutoRuleInput[]) {
+  const invalidGenders = rules.filter(
+    (rule) => rule.kind === "GENDER" && rule.value !== "MALE" && rule.value !== "FEMALE",
+  );
+  if (invalidGenders.length > 0) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "A GENDER rule value must be MALE or FEMALE.",
+    );
+  }
+
+  const jobValues = rules.filter((rule) => rule.kind === "JOB").map((rule) => rule.value);
+  if (jobValues.length > 0) {
+    const jobs = await prisma.job.findMany({
+      where: { id: { in: jobValues } },
+      select: { id: true },
+    });
+    const found = new Set(jobs.map((job) => job.id));
+    const missing = jobValues.filter((value) => !found.has(value));
+    if (missing.length > 0) {
+      throw new AppError(404, "JOB_NOT_FOUND", `Unknown job id(s): ${missing.join(", ")}.`);
+    }
+  }
+}
+
+/**
+ * Jobs have no delete endpoint, but rows can still disappear from the table —
+ * so rules pointing at a job that no longer exists are dropped on read, keeping
+ * the criteria list truthful without a scheduled cleanup job.
+ */
+async function removeDanglingJobRules() {
+  const jobs = await prisma.job.findMany({ select: { id: true } });
+  const jobIds = new Set(jobs.map((job) => job.id));
+  const jobRules = await prisma.learningPathAutoRule.findMany({
+    where: { kind: "JOB" },
+    select: { id: true, value: true },
+  });
+  const dangling = jobRules.filter((rule) => !jobIds.has(rule.value)).map((rule) => rule.id);
+  if (dangling.length > 0) {
+    await prisma.learningPathAutoRule.deleteMany({ where: { id: { in: dangling } } });
+  }
 }
 
 export async function requirePath(id: string) {
@@ -44,21 +90,43 @@ export async function requirePath(id: string) {
 }
 
 export async function createPath(input: PathCreateInput) {
-  const path = await prisma.learningPath
-    .create({ data: { id: newId(), name: input.name }, select: pathSelect })
-    .catch((error) => {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === "P2002"
-      ) {
-        throw new AppError(
-          409,
-          "DUPLICATE_RESOURCE",
-          "A learning path with this name already exists.",
-        );
-      }
-      throw error;
+  if (input.autoAssign) {
+    await validateAutoRules(input.autoAssign.rules);
+  }
+
+  const path = await prisma.$transaction(async (tx) => {
+    const created = await tx.learningPath.create({
+      data: {
+        id: newId(),
+        name: input.name,
+        auto_assign_enabled: input.autoAssign?.enabled ?? false,
+      },
+      select: pathSelect,
     });
+    if (input.autoAssign && input.autoAssign.rules.length > 0) {
+      await tx.learningPathAutoRule.createMany({
+        data: input.autoAssign.rules.map((rule) => ({
+          id: newId(),
+          learning_path_id: created.id,
+          kind: rule.kind,
+          value: rule.value,
+        })),
+      });
+    }
+    return created;
+  }).catch((error) => {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      throw new AppError(
+        409,
+        "DUPLICATE_RESOURCE",
+        "A learning path with this name already exists.",
+      );
+    }
+    throw error;
+  });
 
   return { ...toPathDto(path), courseCount: 0 };
 }
@@ -83,22 +151,44 @@ export async function listPaths(filter: PathFilterQuery) {
     }),
   ]);
 
+  await removeDanglingJobRules();
+  const pathIds = paths.map((path) => path.id);
+  const rules =
+    pathIds.length > 0
+      ? await prisma.learningPathAutoRule.findMany({
+          where: { learning_path_id: { in: pathIds } },
+          select: { learning_path_id: true, kind: true, value: true },
+        })
+      : [];
+  const rulesByPath = new Map<string, Array<{ kind: string; value: string }>>();
+  for (const rule of rules) {
+    const bucket = rulesByPath.get(rule.learning_path_id) ?? [];
+    bucket.push({ kind: rule.kind, value: rule.value });
+    rulesByPath.set(rule.learning_path_id, bucket);
+  }
+
   return {
     learningPaths: paths.map(({ _count, ...record }) => ({
       ...toPathDto(record),
       courseCount: _count.courses,
       assignedStudentCount: _count.userPaths,
+      autoAssign: {
+        enabled: record.auto_assign_enabled,
+        rules: rulesByPath.get(record.id) ?? [],
+      },
     })),
     meta: buildMeta(total, filter),
   };
 }
 
 export async function getPathById(id: string) {
+  await removeDanglingJobRules();
   const path = await prisma.learningPath.findUnique({
     where: { id },
     select: {
       ...pathSelect,
       _count: { select: { userPaths: true } },
+      autoRules: { select: { kind: true, value: true } },
       courses: {
         orderBy: { course_order: "asc" },
         select: {
@@ -172,6 +262,10 @@ export async function getPathById(id: string) {
     learningPath: {
       ...toPathDto(path),
       assignedStudentCount: path._count.userPaths,
+      autoAssign: {
+        enabled: path.auto_assign_enabled,
+        rules: path.autoRules.map((rule) => ({ kind: rule.kind, value: rule.value })),
+      },
       courses: path.courses.map((entry) => ({
         courseOrder: entry.course_order,
         course: {
@@ -199,25 +293,49 @@ export async function getPathById(id: string) {
 export async function updatePath(id: string, patch: PathUpdateInput) {
   await requirePath(id);
 
-  const path = await prisma.learningPath
-    .update({
+  if (patch.autoAssign) {
+    await validateAutoRules(patch.autoAssign.rules);
+  }
+
+  const path = await prisma.$transaction(async (tx) => {
+    const updated = await tx.learningPath.update({
       where: { id },
-      data: { ...(patch.name !== undefined ? { name: patch.name } : {}) },
+      data: {
+        ...(patch.name !== undefined ? { name: patch.name } : {}),
+        ...(patch.autoAssign ? { auto_assign_enabled: patch.autoAssign.enabled } : {}),
+      },
       select: pathSelect,
-    })
-    .catch((error) => {
-      if (
-        error instanceof Prisma.PrismaClientKnownRequestError &&
-        error.code === "P2002"
-      ) {
-        throw new AppError(
-          409,
-          "DUPLICATE_RESOURCE",
-          "A learning path with this name already exists.",
-        );
-      }
-      throw error;
     });
+
+    // autoAssign is replace-all: the stored rules mirror exactly what was sent.
+    if (patch.autoAssign) {
+      await tx.learningPathAutoRule.deleteMany({ where: { learning_path_id: id } });
+      if (patch.autoAssign.rules.length > 0) {
+        await tx.learningPathAutoRule.createMany({
+          data: patch.autoAssign.rules.map((rule) => ({
+            id: newId(),
+            learning_path_id: id,
+            kind: rule.kind,
+            value: rule.value,
+          })),
+        });
+      }
+    }
+
+    return updated;
+  }).catch((error) => {
+    if (
+      error instanceof Prisma.PrismaClientKnownRequestError &&
+      error.code === "P2002"
+    ) {
+      throw new AppError(
+        409,
+        "DUPLICATE_RESOURCE",
+        "A learning path with this name already exists.",
+      );
+    }
+    throw error;
+  });
 
   return toPathDto(path);
 }

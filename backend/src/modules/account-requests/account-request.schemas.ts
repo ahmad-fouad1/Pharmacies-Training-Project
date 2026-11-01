@@ -19,3 +19,15 @@ export type AccountRequestFilterQuery = z.infer<typeof accountRequestFilterSchem
 
 export const accountRequestIdParamSchema = z.object({ id: idSegment });
 export type AccountRequestIdParam = z.infer<typeof accountRequestIdParamSchema>;
+
+/**
+ * Optional confirm body for approval: the subset of auto-assign preview paths
+ * the admin kept. Absent body = assign every matching path, as before the
+ * preview existed.
+ */
+export const approveAccountRequestSchema = z
+  .object({
+    pathIds: z.array(idSegment).max(50).optional(),
+  })
+  .optional();
+export type ApproveAccountRequestInput = z.infer<typeof approveAccountRequestSchema>;

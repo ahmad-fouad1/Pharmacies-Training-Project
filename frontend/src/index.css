@@ -1493,6 +1493,26 @@ a.course-action { text-decoration: none; }
 .lp-field input:focus { outline: none; border-color: #E9B99D; box-shadow: 0 0 0 3px rgba(233,120,50,.1); }
 .lp-field small { color: #969C97; font-size: 9.5px; }
 
+.lp-auto-tag { font-style: normal; margin-inline-start: 7px; padding: 2px 8px; border-radius: 99px; background: #FFF0E5; color: #C65319; font-size: 8.5px; font-weight: 800; }
+.lp-auto-section { margin-top: 16px; padding: 13px 15px; border: 1px solid #EEF0EC; border-radius: 14px; background: #FDFCFA; }
+.lp-auto-section.is-enabled { border-color: #F0D5CB; background: #FFF9F4; }
+.lp-auto-toggle { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+.lp-auto-toggle input { width: 17px; height: 17px; flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--orange); cursor: pointer; }
+.lp-auto-toggle > span { display: grid; gap: 3px; min-width: 0; }
+.lp-auto-toggle strong { color: #292C28; font-family: var(--font-heading); font-size: 12.5px; font-weight: 800; }
+.lp-auto-toggle small { color: #7A817C; font-size: 10.5px; line-height: 1.55; }
+.lp-auto-rules { display: grid; gap: 12px; margin-top: 12px; }
+.lp-auto-field { display: grid; gap: 6px; }
+.lp-auto-field > span { color: #5E6666; font-size: 10.5px; font-weight: 800; }
+.lp-auto-field select { width: 100%; padding: 10px 11px; border: 1px solid #E6E9E5; border-radius: 10px; color: #33352F; background: var(--white); font: inherit; font-size: 12px; }
+.lp-auto-field select:focus { outline: none; border-color: #E9B99D; box-shadow: 0 0 0 3px rgba(233,120,50,.1); }
+.lp-auto-jobs { display: flex; flex-wrap: wrap; gap: 8px; }
+.lp-auto-job { display: inline-flex; align-items: center; gap: 6px; padding: 6px 11px; border: 1px solid #E6E9E5; border-radius: 99px; background: var(--white); color: #4D5558; font-size: 11px; font-weight: 700; cursor: pointer; }
+.lp-auto-job input { accent-color: var(--orange); margin: 0; }
+.lp-auto-field > small { color: #969C97; font-size: 9.5px; line-height: 1.5; }
+.lp-auto-all { display: flex; align-items: center; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 10px; background: #F0F6EE; color: #3F5E3B; font-size: 11px; font-weight: 700; }
+.lp-auto-all .icon { width: 15px; height: 15px; flex: 0 0 auto; }
+
 .lp-manage-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
 .lp-course-item { display: grid; grid-template-columns: 28px minmax(0, 1fr) 78px 56px 38px; column-gap: 10px; align-items: center; padding: 10px 12px; border: 1px solid #EEF0EC; border-radius: 13px; background: #FDFCFA; }
 .lp-course-order { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 8px; background: #FFF0E5; color: #C65319; font-size: 11px; font-weight: 800; }
@@ -1573,6 +1593,19 @@ a.course-action { text-decoration: none; }
 .rv-action-cell { display: flex; justify-content: flex-end; }
 
 .rv-dialog { width: min(860px, calc(100vw - 32px)); }
+
+.aa-dialog { width: min(560px, calc(100vw - 32px)); }
+.aa-path-list { display: grid; gap: 10px; margin-top: 16px; }
+.aa-path-row { display: flex; align-items: flex-start; gap: 11px; padding: 13px 14px; border: 1px solid #EEF0EC; border-radius: 14px; background: #FDFCFA; cursor: pointer; transition: border-color .15s, opacity .15s, background .15s; }
+.aa-path-row:hover { border-color: #E3D6C8; }
+.aa-path-row.is-unchecked { opacity: .55; background: #FAFAF8; }
+.aa-path-row input[type="checkbox"] { width: 17px; height: 17px; flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--orange); cursor: pointer; }
+.aa-path-copy { min-width: 0; display: grid; gap: 7px; }
+.aa-path-copy strong { color: #292C28; font-family: var(--font-heading); font-size: 12.5px; font-weight: 800; overflow-wrap: anywhere; }
+.aa-path-courses { display: grid; gap: 5px; margin: 0; padding: 0 2px; list-style: none; }
+.aa-path-courses li { display: flex; align-items: center; gap: 7px; color: #7A817C; font-size: 11px; }
+.aa-path-courses li .icon { width: 13px; height: 13px; flex: 0 0 auto; color: #8A918C; }
+.aa-path-courses li span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rv-error { display: flex; align-items: center; gap: 9px; margin-top: 14px; padding: 12px 14px; border: 1px solid #F0D5CB; border-radius: 12px; background: #FDF3EE; color: #A1472E; font-size: 11.5px; }
 .rv-error .icon { width: 16px; height: 16px; flex: 0 0 auto; }
 .rv-meta { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; margin: 16px 0 0; padding: 13px 15px; border: 1px solid #EEF0EC; border-radius: 14px; background: #FDFCFA; }

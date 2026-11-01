@@ -6,6 +6,7 @@ import { prisma } from "../../lib/prisma";
 import { LEARNER_PRISMA_ROLES, isLearnerRole, type ApiRole } from "../../lib/roles";
 import { AppError } from "../../middleware/error";
 import { hashPassword } from "../../lib/password";
+import { autoAssignPathsToUser } from "../learning-paths/auto-assign.service";
 import type {
   PromoteStudentInput,
   StudentFilterQuery,
@@ -94,11 +95,22 @@ export async function activateStudent(id: string) {
     );
   }
 
-  return prisma.user.update({
+  const updated = await prisma.user.update({
     where: { id },
     data: { status: "ACTIVE" },
     select: studentSelect,
   });
+
+  // Re-activation re-runs auto-assign; assignPathToStudents is idempotent, so
+  // courses the learner already has are left untouched and only new ones notify.
+  await autoAssignPathsToUser(updated.id, {
+    gender: updated.gender,
+    jobId: updated.job.id,
+  }).catch((error) => {
+    console.error(`[auto-assign] Failed after activating student ${id}:`, error);
+  });
+
+  return updated;
 }
 
 export async function promoteStudent(id: string, input: PromoteStudentInput) {

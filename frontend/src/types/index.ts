@@ -84,6 +84,29 @@ export interface LearningPathListItem {
   name: string;
   courseCount: number;
   assignedStudentCount: number;
+  autoAssign: PathAutoAssign;
+}
+
+export interface PathAutoRule {
+  kind: 'GENDER' | 'JOB';
+  value: string;
+}
+
+export interface PathAutoAssign {
+  enabled: boolean;
+  rules: PathAutoRule[];
+}
+
+/** One auto-assigned path entry from `GET /account-requests/:id/auto-assign-preview`. */
+export interface AutoAssignPreviewPath {
+  pathId: string;
+  name: string;
+  courses: Array<{ id: string; title: string }>;
+}
+
+export interface AccountRequestAutoAssignPreview {
+  requestName: string;
+  paths: AutoAssignPreviewPath[];
 }
 
 /** One entry of the full-replace `PUT /learning-paths/:id/courses` body. */
@@ -112,6 +135,7 @@ export interface PathDetail {
   id: string;
   name: string;
   assignedStudentCount: number;
+  autoAssign: PathAutoAssign;
   courses: PathCourseListing[];
   /** Student assignment counters across the path's courses. */
   stats?: {

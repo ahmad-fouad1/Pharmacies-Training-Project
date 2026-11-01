@@ -1,4 +1,5 @@
 import type {
+  AccountRequestAutoAssignPreview,
   AccountRequestItem,
   AccountRequestStatus,
   AdminAssignment,
@@ -20,6 +21,7 @@ import type {
   LoginResult,
   PaginationMeta,
   PathAssignResult,
+  PathAutoAssign,
   PathCourseEntry,
   PathCoursesChange,
   PathDetail,
@@ -319,9 +321,17 @@ export const api = {
     );
   },
 
-  approveAccountRequest(id: string) {
-    return request<{ user: StudentListItem }>(`/account-requests/${id}/approve`, {
+  previewAccountRequestAutoAssign(id: string) {
+    return request<AccountRequestAutoAssignPreview>(`/account-requests/${id}/auto-assign-preview`);
+  },
+
+  approveAccountRequest(id: string, pathIds?: string[]) {
+    return request<{
+      user: StudentListItem;
+      autoAssignedPaths?: Array<{ pathId: string; name: string }>;
+    }>(`/account-requests/${id}/approve`, {
       method: 'POST',
+      body: pathIds ? JSON.stringify({ pathIds }) : undefined,
     });
   },
 
@@ -462,10 +472,13 @@ export const api = {
     );
   },
 
-  createLearningPath(name: string) {
+  createLearningPath(name: string, autoAssign?: PathAutoAssign) {
     return request<{ id: string; name: string; courseCount: number }>(
       '/learning-paths',
-      { method: 'POST', body: JSON.stringify({ name }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ name, ...(autoAssign ? { autoAssign } : {}) }),
+      },
     );
   },
 
@@ -473,6 +486,13 @@ export const api = {
     return request<{ learningPath: { id: string; name: string } }>(
       `/learning-paths/${id}`,
       { method: 'PATCH', body: JSON.stringify({ name }) },
+    );
+  },
+
+  setPathAutoAssign(id: string, autoAssign: PathAutoAssign) {
+    return request<{ learningPath: { id: string; name: string } }>(
+      `/learning-paths/${id}`,
+      { method: 'PATCH', body: JSON.stringify({ autoAssign }) },
     );
   },
 

@@ -210,9 +210,26 @@ paths:
       description: >-
         Admin only. Creates an ACTIVE student account from the request (name,
         phone, gender, branch, job and the password chosen at signup) and
-        deletes the request — in one transaction.
+        deletes the request — in one transaction. Then runs learning-path
+        auto-assignment for the new learner; an optional `pathIds` subset
+        selects which matching paths to assign (`[]` assigns none, omitting
+        the body assigns every match). Auto-assignment failures never fail the
+        approval.
       parameters:
         - $ref: '#/components/parameters/pathId'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                pathIds:
+                  type: array
+                  maxItems: 50
+                  items: { type: string }
+            example:
+              pathIds: []
       responses:
         '201':
           description: Account created and request deleted.
@@ -222,6 +239,14 @@ paths:
                 type: object
                 properties:
                   user: { $ref: '#/components/schemas/StudentListItem' }
+                  autoAssignedPaths:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        pathId: { type: string }
+                        name: { type: string }
+                      required: [pathId, name]
                 required: [user]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
@@ -237,6 +262,51 @@ paths:
           description: >-
             ACCOUNT_REQUEST_NOT_PENDING (already approved or rejected) or
             ACCOUNT_ALREADY_EXISTS (phone taken by an account meanwhile).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/account-requests/{id}/auto-assign-preview:
+    get:
+      operationId: previewAccountRequestAutoAssign
+      tags: [Account Requests]
+      summary: Preview path auto-assignment for an account request
+      description: >-
+        Admin only. Computes which auto-assign learning paths would be handed
+        to the request's future learner, from the request's gender and job.
+      parameters:
+        - $ref: '#/components/parameters/pathId'
+      responses:
+        '200':
+          description: Matching paths with their courses, in path order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  requestName: { type: string }
+                  paths:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        pathId: { type: string }
+                        name: { type: string }
+                        courses:
+                          type: array
+                          items:
+                            type: object
+                            properties:
+                              id: { type: string }
+                              title: { type: string }
+                            required: [id, title]
+                      required: [pathId, name, courses]
+                required: [requestName, paths]
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: ACCOUNT_REQUEST_NOT_FOUND — unknown request id.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -969,9 +1039,14 @@ paths:
               type: object
               properties:
                 name: { type: string, minLength: 3, maxLength: 120 }
+                autoAssign: { $ref: '#/components/schemas/PathAutoAssign' }
               required: [name]
             example:
               name: Onboarding
+              autoAssign:
+                enabled: true
+                rules:
+                  - { kind: GENDER, value: MALE }
       responses:
         '201':
           description: Learning path created (courseCount 0).
@@ -985,6 +1060,11 @@ paths:
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: JOB_NOT_FOUND — a JOB rule references an unknown job id.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
         '409':
           description: DUPLICATE_RESOURCE (name already exists).
           content:
@@ -1051,10 +1131,12 @@ paths:
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
     patch:
-      operationId: renameLearningPath
+      operationId: updateLearningPath
       tags: [Learning Paths]
-      summary: Rename a learning path
-      description: Admin only.
+      summary: Rename a learning path or replace its auto-assignment
+      description: >-
+        Admin only. At least one of `name` or `autoAssign` is required;
+        `autoAssign.rules` replace the existing rules wholesale.
       requestBody:
         required: true
         content:
@@ -1063,10 +1145,16 @@ paths:
               type: object
               properties:
                 name: { type: string, minLength: 3, maxLength: 120 }
-              required: [name]
+                autoAssign: { $ref: '#/components/schemas/PathAutoAssign' }
+              minProperties: 1
+            example:
+              autoAssign:
+                enabled: true
+                rules:
+                  - { kind: JOB, value: 'job-id' }
       responses:
         '200':
-          description: Renamed learning path.
+          description: Updated learning path.
           content:
             application/json:
               schema:
@@ -1078,7 +1166,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404':
-          description: LEARNING_PATH_NOT_FOUND.
+          description: LEARNING_PATH_NOT_FOUND, or JOB_NOT_FOUND for an unknown JOB rule value.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
@@ -2916,6 +3004,26 @@ components:
         createdAt: { type: string, format: date-time }
         updatedAt: { type: string, format: date-time }
       required: [id, courseId, questionText, choices, trueAnswer, checkpoint, isActive, createdAt, updatedAt]
+    PathAutoRule:
+      type: object
+      description: >-
+        One rule matches one learner attribute. Rules are OR-ed; an enabled
+        path with no rules matches every new learner.
+      properties:
+        kind: { type: string, enum: [GENDER, JOB] }
+        value:
+          type: string
+          description: MALE/FEMALE for GENDER, a job id for JOB.
+      required: [kind, value]
+    PathAutoAssign:
+      type: object
+      properties:
+        enabled: { type: boolean }
+        rules:
+          type: array
+          maxItems: 20
+          items: { $ref: '#/components/schemas/PathAutoRule' }
+      required: [enabled, rules]
     LearningPathSummary:
       type: object
       properties:
@@ -2923,7 +3031,8 @@ components:
         name: { type: string }
         courseCount: { type: integer }
         assignedStudentCount: { type: integer }
-      required: [id, name, courseCount, assignedStudentCount]
+        autoAssign: { $ref: '#/components/schemas/PathAutoAssign' }
+      required: [id, name, courseCount, assignedStudentCount, autoAssign]
     OrderedPathCourse:
       type: object
       properties:
@@ -2958,6 +3067,7 @@ components:
         id: { type: string }
         name: { type: string }
         assignedStudentCount: { type: integer }
+        autoAssign: { $ref: '#/components/schemas/PathAutoAssign' }
         courses:
           type: array
           items: { $ref: '#/components/schemas/PathCourseEntry' }
@@ -2970,7 +3080,7 @@ components:
             completed: { type: integer }
             cancelled: { type: integer }
           required: [notStarted, inProgress, completed, cancelled]
-      required: [id, name, assignedStudentCount, courses, stats]
+      required: [id, name, assignedStudentCount, autoAssign, courses, stats]
     SetCoursesChanges:
       type: object
       properties:

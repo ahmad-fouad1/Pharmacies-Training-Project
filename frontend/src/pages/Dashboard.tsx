@@ -4,9 +4,10 @@ import { Link } from 'react-router-dom';
 import { api } from '../services/api/client';
 import { notifyDataChanged } from '../lib/events';
 import { Icon } from '../components/ui/Icons';
+import AutoAssignApproveDialog from '../features/account-requests/AutoAssignApproveDialog';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
-import type { AccountRequestItem } from '../types';
+import type { AccountRequestAutoAssignPreview, AccountRequestItem } from '../types';
 
 const AVATAR_TONES = ['avatar-peach', 'avatar-sage', 'avatar-rose'];
 
@@ -60,6 +61,11 @@ export default function Dashboard() {
   const [busyId, setBusyId] = useState('');
   const dialogRef = useRef<HTMLDialogElement>(null);
 
+  const [approveFlow, setApproveFlow] = useState<{
+    requestId: string;
+    preview: AccountRequestAutoAssignPreview;
+  } | null>(null);
+
   const loadDashboard = useCallback(async () => {
     try {
       const [courses, paths, submissions, students, requests] = await Promise.all([
@@ -101,13 +107,20 @@ export default function Dashboard() {
     setDialogRequest(null);
   };
 
-  const approveRequest = async (request: AccountRequestItem) => {
-    if (busyId) return;
+  const finishApprove = async (request: AccountRequestItem, pathIds?: string[]) => {
     setBusyId(request.id);
     try {
-      await api.approveAccountRequest(request.id);
+      const result = await api.approveAccountRequest(request.id, pathIds);
+      const assigned = result.autoAssignedPaths ?? [];
       closeRequestDialog();
-      show(`تم قبول طلب ${request.name}. يمكنه تسجيل الدخول الآن.`);
+      show(
+        assigned.length > 0
+          ? `تم قبول طلب \u2068${request.name}\u2069، وتم إسناد ${assigned.length} ${
+              assigned.length === 1 ? 'مسار تعلّم واحد' : 'مسارات تعلّم'
+            } إليه. يمكنه تسجيل الدخول الآن.`
+          : `تم قبول طلب \u2068${request.name}\u2069. يمكنه تسجيل الدخول الآن.`,
+        'success',
+      );
       notifyDataChanged();
       await loadDashboard();
     } catch (err) {
@@ -116,6 +129,23 @@ export default function Dashboard() {
     } finally {
       setBusyId('');
     }
+  };
+
+  const approveRequest = async (request: AccountRequestItem) => {
+    if (busyId) return;
+    setBusyId(request.id);
+    try {
+      const preview = await api.previewAccountRequestAutoAssign(request.id);
+      if (preview.paths.length > 0) {
+        setApproveFlow({ requestId: request.id, preview });
+        return;
+      }
+    } catch {
+      // Preview unavailable — fall back to default auto-assignment.
+    } finally {
+      setBusyId('');
+    }
+    await finishApprove(request);
   };
 
   const firstName = (user?.name ?? 'مدير النظام').split(' ')[0];
@@ -424,6 +454,20 @@ export default function Dashboard() {
           </button>
         </div>
       </dialog>
+
+      {approveFlow && (
+        <AutoAssignApproveDialog
+          requestId={approveFlow.requestId}
+          preview={approveFlow.preview}
+          show={show}
+          onClose={() => setApproveFlow(null)}
+          onApproved={() => {
+            closeRequestDialog();
+            notifyDataChanged();
+            void loadDashboard();
+          }}
+        />
+      )}
 
       {toastNode}
     </>

@@ -4,6 +4,7 @@ import { Prisma } from "@prisma/client";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { AppError } from "../../middleware/error";
+import { autoAssignPathsToUser, findMatchingAutoPaths } from "../learning-paths/auto-assign.service";
 import type { AccountRequestFilterQuery } from "./account-request.schemas";
 
 const requestSelect = {
@@ -49,7 +50,24 @@ export async function listAccountRequests(filter: AccountRequestFilterQuery) {
   return { requests, meta: buildMeta(total, filter) };
 }
 
-export async function approveAccountRequest(id: string) {
+export async function previewAccountRequestAutoAssign(id: string) {
+  const request = await prisma.accountRequest.findUnique({
+    where: { id },
+    select: { id: true, name: true, gender: true, jobId: true },
+  });
+  if (!request) {
+    throw new AppError(
+      404,
+      "ACCOUNT_REQUEST_NOT_FOUND",
+      "The requested account request was not found.",
+    );
+  }
+
+  const paths = await findMatchingAutoPaths({ gender: request.gender, jobId: request.jobId });
+  return { requestName: request.name, paths };
+}
+
+export async function approveAccountRequest(id: string, pathIds?: string[]) {
   const request = await prisma.accountRequest.findUnique({
     where: { id },
     select: {
@@ -113,5 +131,14 @@ export async function approveAccountRequest(id: string) {
     throw error;
   }
 
-  return { user };
+  const autoAssignedPaths = await autoAssignPathsToUser(
+    user.id,
+    { gender: request.gender, jobId: request.jobId },
+    pathIds,
+  ).catch((error) => {
+    console.error(`[auto-assign] Failed after approving request ${id}:`, error);
+    return [];
+  });
+
+  return { user, autoAssignedPaths };
 }

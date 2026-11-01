@@ -8,17 +8,43 @@ export const MAX_COURSES_PER_PATH = 50;
 export const MAX_ASSIGN_BATCH_SIZE = 100;
 export const MAX_PATH_COURSE_DURATION_DAYS = 365;
 export const MAX_FILTER_VALUES = 50;
+export const MAX_AUTO_RULES_PER_PATH = 20;
 
 const nameField = z.string().trim().min(3).max(120);
 const idField = z.string().trim().min(1).max(64);
 const durationDaysField = z.number().int().min(1).max(MAX_PATH_COURSE_DURATION_DAYS);
 const filterNameField = z.string().trim().min(1).max(120);
 
-export const pathCreateSchema = z.object({ name: nameField });
+export const pathAutoRuleSchema = z.object({
+  kind: z.enum(["GENDER", "JOB"]),
+  value: idField,
+});
+export type PathAutoRuleInput = z.infer<typeof pathAutoRuleSchema>;
+
+/**
+ * Rules are OR-ed: a learner matches when any rule matches. `enabled` with an
+ * empty `rules` list means the path is assigned to every new learner.
+ */
+export const pathAutoAssignSchema = z.object({
+  enabled: z.boolean(),
+  rules: z
+    .array(pathAutoRuleSchema)
+    .max(MAX_AUTO_RULES_PER_PATH)
+    .refine(
+      (rules) => new Set(rules.map((rule) => `${rule.kind}:${rule.value}`)).size === rules.length,
+      { message: "autoAssign.rules entries must be unique." },
+    ),
+});
+export type PathAutoAssignInput = z.infer<typeof pathAutoAssignSchema>;
+
+export const pathCreateSchema = z.object({
+  name: nameField,
+  autoAssign: pathAutoAssignSchema.optional(),
+});
 export type PathCreateInput = z.infer<typeof pathCreateSchema>;
 
 export const pathUpdateSchema = z
-  .object({ name: nameField })
+  .object({ name: nameField, autoAssign: pathAutoAssignSchema })
   .partial()
   .refine((value) => Object.keys(value).length > 0, {
     message: "Provide at least one field to update.",

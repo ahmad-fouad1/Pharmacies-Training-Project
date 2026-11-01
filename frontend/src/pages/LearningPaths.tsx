@@ -13,8 +13,11 @@ import type {
   CourseStatus,
   LearningPathListItem,
   PaginationMeta,
+  PathAutoAssign,
+  PathAutoRule,
   PathCoursesChange,
   PathDetail,
+  ReferenceItem,
 } from '../types';
 
 const PAGE_SIZE = 10;
@@ -41,6 +44,113 @@ interface ManagedCourse {
 }
 
 type NameMode = 'create' | 'rename';
+
+/** Auto-assignment editing state; GENDER rules are OR-ed with JOB rules. */
+interface AutoAssignState {
+  enabled: boolean;
+  gender: '' | 'MALE' | 'FEMALE';
+  jobIds: string[];
+}
+
+const EMPTY_AUTO_ASSIGN: AutoAssignState = { enabled: false, gender: '', jobIds: [] };
+
+function autoRulesFromState(state: AutoAssignState): PathAutoRule[] {
+  const rules: PathAutoRule[] = [];
+  if (state.gender) rules.push({ kind: 'GENDER', value: state.gender });
+  for (const jobId of state.jobIds) rules.push({ kind: 'JOB' as const, value: jobId });
+  return rules;
+}
+
+function stateFromAutoAssign(autoAssign: PathAutoAssign): AutoAssignState {
+  const state: AutoAssignState = { enabled: autoAssign.enabled, gender: '', jobIds: [] };
+  for (const rule of autoAssign.rules) {
+    if (rule.kind === 'GENDER' && (rule.value === 'MALE' || rule.value === 'FEMALE')) {
+      state.gender = rule.value;
+    } else if (rule.kind === 'JOB') {
+      state.jobIds.push(rule.value);
+    }
+  }
+  return state;
+}
+
+function AutoAssignEditor({
+  value,
+  onChange,
+  jobs,
+}: {
+  value: AutoAssignState;
+  onChange: (next: AutoAssignState) => void;
+  jobs: ReferenceItem[];
+}) {
+  return (
+    <div className={`lp-auto-section${value.enabled ? ' is-enabled' : ''}`}>
+      <label className="lp-auto-toggle">
+        <input
+          type="checkbox"
+          checked={value.enabled}
+          onChange={(event) => onChange({ ...value, enabled: event.target.checked })}
+        />
+        <span>
+          <strong>إسناد تلقائي للمتدرّبين الجدد</strong>
+          <small>يُسنَد المسار تلقائيًا عند قبول حساب جديد إذا طابق المتدرّب الشروط أدناه.</small>
+        </span>
+      </label>
+      {value.enabled && (
+        <div className="lp-auto-rules">
+          <label className="lp-auto-field">
+            <span>الجنس</span>
+            <select
+              value={value.gender}
+              onChange={(event) =>
+                onChange({ ...value, gender: event.target.value as AutoAssignState['gender'] })
+              }
+            >
+              <option value="">أي جنس — لا يشترط</option>
+              <option value="MALE">ذكر</option>
+              <option value="FEMALE">أنثى</option>
+            </select>
+          </label>
+          <div className="lp-auto-field">
+            <span>الوظائف</span>
+            {jobs.length === 0 ? (
+              <small>لا توجد وظائف متاحة للاختيار.</small>
+            ) : (
+              <div className="lp-auto-jobs">
+                {jobs.map((job) => {
+                  const checked = value.jobIds.includes(job.id);
+                  return (
+                    <label key={job.id} className="lp-auto-job">
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() =>
+                          onChange({
+                            ...value,
+                            jobIds: checked
+                              ? value.jobIds.filter((id) => id !== job.id)
+                              : [...value.jobIds, job.id],
+                          })
+                        }
+                      />
+                      <span dir="auto">{job.name}</span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+            <small>يُسنَد المسار إذا طابق المتدرّب الجنس المحدد أو إحدى هذه الوظائف.</small>
+          </div>
+          {value.gender === '' && value.jobIds.length === 0 && (
+            <p className="lp-auto-all">
+              <Icon name="users" />
+              بدون شروط: يُسنَد المسار إلى كل المتدرّبين الجدد.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
 
 function pathTone(id: string) {
   let sum = 0;
@@ -79,12 +189,14 @@ export default function LearningPaths() {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const [totalPaths, setTotalPaths] = useState(0);
+  const [jobs, setJobs] = useState<ReferenceItem[]>([]);
 
   /* Create / rename dialog -------------------------------------------------- */
   const [nameMode, setNameMode] = useState<NameMode | null>(null);
   const [nameTarget, setNameTarget] = useState<LearningPathListItem | null>(null);
   const [nameValue, setNameValue] = useState('');
   const [nameBusy, setNameBusy] = useState(false);
+  const [autoState, setAutoState] = useState<AutoAssignState>(EMPTY_AUTO_ASSIGN);
   const nameRef = useRef<HTMLDialogElement>(null);
 
   /* Manage dialog ----------------------------------------------------------- */
@@ -95,6 +207,8 @@ export default function LearningPaths() {
   const [originalOrder, setOriginalOrder] = useState<string[]>([]);
   const [manageLoading, setManageLoading] = useState(false);
   const [manageBusy, setManageBusy] = useState(false);
+  const [manageAuto, setManageAuto] = useState<AutoAssignState>(EMPTY_AUTO_ASSIGN);
+  const [originalAuto, setOriginalAuto] = useState<PathAutoAssign | null>(null);
   const manageRef = useRef<HTMLDialogElement>(null);
 
   const [pickerSearch, setPickerSearch] = useState('');
@@ -110,6 +224,19 @@ export default function LearningPaths() {
   const [assignTarget, setAssignTarget] = useState<LearningPathListItem | null>(null);
 
   /* Data loading ----------------------------------------------------------- */
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .listJobs()
+      .then((result) => {
+        if (!cancelled) setJobs(result.jobs);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     let cancelled = false;
     api
@@ -166,6 +293,8 @@ export default function LearningPaths() {
     setManageStats(null);
     setManaged([]);
     setOriginalOrder([]);
+    setManageAuto(EMPTY_AUTO_ASSIGN);
+    setOriginalAuto(null);
     setPickerSearch('');
     setPickerResults([]);
   }, []);
@@ -196,6 +325,8 @@ export default function LearningPaths() {
         if (cancelled) return;
         setManageName(detail.name);
         setManageStats(detail.stats ?? null);
+        setManageAuto(stateFromAutoAssign(detail.autoAssign));
+        setOriginalAuto(detail.autoAssign);
         const list: ManagedCourse[] = detail.courses.map((entry) => ({
           courseId: entry.course.id,
           title: entry.course.title,
@@ -240,6 +371,7 @@ export default function LearningPaths() {
     setNameMode('create');
     setNameTarget(null);
     setNameValue('');
+    setAutoState(EMPTY_AUTO_ASSIGN);
     nameRef.current?.showModal();
   };
 
@@ -266,7 +398,10 @@ export default function LearningPaths() {
     setNameBusy(true);
     try {
       if (nameMode === 'create') {
-        await api.createLearningPath(value);
+        const autoAssign = autoState.enabled
+          ? { enabled: true, rules: autoRulesFromState(autoState) }
+          : undefined;
+        await api.createLearningPath(value, autoAssign);
         show(`تم إنشاء «\u2068${value}\u2069». أضف إليه الكورسات الآن.`);
       } else if (nameTarget) {
         await api.renameLearningPath(nameTarget.id, value);
@@ -410,7 +545,21 @@ export default function LearningPaths() {
       const { changes } = await api.setPathCourses(manageId, entries);
       const orderChanged =
         managed.map((item) => item.courseId).join(',') !== originalOrder.join(',');
+
+      const nextAuto: PathAutoAssign = {
+        enabled: manageAuto.enabled,
+        rules: autoRulesFromState(manageAuto),
+      };
+      const autoChanged =
+        !originalAuto ||
+        nextAuto.enabled !== originalAuto.enabled ||
+        JSON.stringify(nextAuto.rules) !== JSON.stringify(originalAuto.rules);
+      if (autoChanged) {
+        await api.setPathAutoAssign(manageId, nextAuto);
+      }
+
       const parts = describeChanges(changes, orderChanged);
+      if (autoChanged) parts.push('تم تحديث الإسناد التلقائي');
       const summary = parts.length
         ? `تم تحديث المسار · ${parts.join(' · ')}`
         : 'تم حفظ المسار — دون تغييرات.';
@@ -556,6 +705,9 @@ export default function LearningPaths() {
                             {path.courseCount === 0
                               ? 'لا توجد كورسات بعد'
                               : plural(path.courseCount, 'الكورسات')}
+                            {path.autoAssign.enabled && (
+                              <em className="lp-auto-tag">إسناد تلقائي</em>
+                            )}
                           </span>
                         </div>
                       </div>
@@ -708,6 +860,9 @@ export default function LearningPaths() {
             />
             <small><bdi dir="ltr">{nameValue.trim().length}/120</bdi> · 3 أحرف على الأقل</small>
           </label>
+          {nameMode === 'create' && (
+            <AutoAssignEditor value={autoState} onChange={setAutoState} jobs={jobs} />
+          )}
         </div>
         <div className="dialog-actions">
           <button type="button" className="button button-outline" onClick={closeName}>
@@ -762,6 +917,8 @@ export default function LearningPaths() {
                 يستبدل الحفظ قائمة الكورسات بالكامل. حذف كورس يلغي أي مهمّات مفتوحة
                 مرتبطة به، لذا أعد الترتيب أو احذف بحذر.
               </p>
+
+              <AutoAssignEditor value={manageAuto} onChange={setManageAuto} jobs={jobs} />
 
               <div className="lp-manage-list">
                 {managed.length === 0 ? (

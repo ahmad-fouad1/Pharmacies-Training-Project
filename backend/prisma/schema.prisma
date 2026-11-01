@@ -135,13 +135,31 @@ model Course {
 }
 
 model LearningPath {
-  id   String @id @db.Text
-  name String @unique(map: "learning_path_name_key") @db.Text
+  id                 String @id @db.Text
+  name               String @unique(map: "learning_path_name_key") @db.Text
+  auto_assign_enabled Boolean @default(false)
 
   courses   LearningPathCourse[]
   userPaths UserLearningPath[]
+  autoRules LearningPathAutoRule[]
 
   @@map("learning_path")
+}
+
+model LearningPathAutoRule {
+  id               String @id @db.Text
+  learning_path_id String @db.Text
+  // One rule matches one user attribute: kind GENDER compares against the
+  // user's gender, kind JOB against the user's jobId. Rules are OR-ed, and a
+  // path with no rules matches every new learner.
+  kind  String @db.Text
+  value String @db.Text
+
+  learningPath LearningPath @relation(fields: [learning_path_id], references: [id], onDelete: Cascade)
+
+  @@unique([learning_path_id, kind, value], map: "unique_learning_path_auto_rule")
+  @@index([learning_path_id], map: "idx_learning_path_auto_rule_path")
+  @@map("learning_path_auto_rule")
 }
 
 model LearningPathCourse {

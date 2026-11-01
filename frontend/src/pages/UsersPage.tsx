@@ -4,10 +4,12 @@ import { Link } from 'react-router-dom';
 import { api } from '../services/api/client';
 import { Icon } from '../components/ui/Icons';
 import WhatsAppButton from '../components/ui/WhatsAppButton';
+import AutoAssignApproveDialog from '../features/account-requests/AutoAssignApproveDialog';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { notifyDataChanged } from '../lib/events';
 import type {
+  AccountRequestAutoAssignPreview,
   AccountRequestItem,
   AccountRequestStatus,
   PaginationMeta,
@@ -129,6 +131,11 @@ export default function UsersPage() {
 
   const [requestDialog, setRequestDialog] = useState<AccountRequestItem | null>(null);
   const requestRef = useRef<HTMLDialogElement>(null);
+
+  const [approveFlow, setApproveFlow] = useState<{
+    requestId: string;
+    preview: AccountRequestAutoAssignPreview;
+  } | null>(null);
 
   // Email update dialog
   const [emailDialogId, setEmailDialogId] = useState('');
@@ -462,11 +469,19 @@ export default function UsersPage() {
   };
 
   /* Requests -------------------------------------------------------------- */
-  const approveRequest = async (request: AccountRequestItem) => {
+  const finishApprove = async (request: AccountRequestItem, pathIds?: string[]) => {
     setBusyId(request.id);
     try {
-      await api.approveAccountRequest(request.id);
-      show(`تمت الموافقة على حساب \u2068${request.name}\u2069.`);
+      const result = await api.approveAccountRequest(request.id, pathIds);
+      const assigned = result.autoAssignedPaths ?? [];
+      show(
+        assigned.length > 0
+          ? `تمت الموافقة على حساب \u2068${request.name}\u2069، وتم إسناد ${assigned.length} ${
+              assigned.length === 1 ? 'مسار تعلّم واحد' : 'مسارات تعلّم'
+            } إليه.`
+          : `تمت الموافقة على حساب \u2068${request.name}\u2069.`,
+        'success',
+      );
       notifyDataChanged();
       setRequestDialog(null);
       requestRef.current?.close();
@@ -476,6 +491,23 @@ export default function UsersPage() {
     } finally {
       setBusyId('');
     }
+  };
+
+  const approveRequest = async (request: AccountRequestItem) => {
+    if (busyId) return;
+    setBusyId(request.id);
+    try {
+      const preview = await api.previewAccountRequestAutoAssign(request.id);
+      if (preview.paths.length > 0) {
+        setApproveFlow({ requestId: request.id, preview });
+        return;
+      }
+    } catch {
+      // Preview unavailable — fall back to default auto-assignment.
+    } finally {
+      setBusyId('');
+    }
+    await finishApprove(request);
   };
 
   const openRequest = (request: AccountRequestItem) => {
@@ -1223,6 +1255,20 @@ export default function UsersPage() {
           )}
         </div>
       </dialog>
+
+      {approveFlow && (
+        <AutoAssignApproveDialog
+          requestId={approveFlow.requestId}
+          preview={approveFlow.preview}
+          show={show}
+          onClose={() => setApproveFlow(null)}
+          onApproved={() => {
+            setRequestDialog(null);
+            requestRef.current?.close();
+            setReload((current) => current + 1);
+          }}
+        />
+      )}
 
       {toastNode}
 

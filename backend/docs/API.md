@@ -98,10 +98,23 @@ meta }` with the same request shape as the registration response.
 
 Creates the **ACTIVE** student account from the request — name, phone, gender,
 branch, job, and the password chosen at signup — and deletes the request in a
-single transaction. → `201 { user }` with the students-directory shape plus
-`role`. `404 ACCOUNT_REQUEST_NOT_FOUND`; `409 ACCOUNT_REQUEST_NOT_PENDING` when
-the request is no longer awaiting approval; `409 ACCOUNT_ALREADY_EXISTS` when
-the phone was taken by an account in the meantime.
+single transaction. Then runs path auto-assignment for the new learner (see
+Learning paths below).
+
+Body (optional — omit for the full matching set): `{ "pathIds": ["…", "…"] }`,
+a subset of the matching paths; `[]` assigns none. → `201
+{ user, autoAssignedPaths: [{ pathId, name }] }` where `user` has the
+students-directory shape plus `role`. `404 ACCOUNT_REQUEST_NOT_FOUND`;
+`409 ACCOUNT_REQUEST_NOT_PENDING` when the request is no longer awaiting
+approval; `409 ACCOUNT_ALREADY_EXISTS` when the phone was taken by an account
+in the meantime. Auto-assignment failures never fail the approval.
+
+### `GET /account-requests/:id/auto-assign-preview`
+
+What auto-assignment would hand this request's future learner, computed from
+the request's gender and job. → `200 { requestName, paths: [{ pathId, name,
+courses: [{ id, title }] }] }` with courses in path order. `404
+ACCOUNT_REQUEST_NOT_FOUND`.
 
 ## Auth
 
@@ -273,19 +286,32 @@ the question is shown to the student (checkpoint `5` = 5 minutes = 300 s);
 
 ## Learning paths — admin
 
+Path auto-assignment: a path with `autoAssign.enabled` is handed to every new
+learner it matches. A rule compares one attribute — `kind: "GENDER"` against
+the learner's gender, `kind: "JOB"` against their job id. Rules are **OR**-ed,
+and an enabled path with **no rules matches everyone**. Auto-assignment runs
+when an account request is approved and when an inactive learner is re-activated;
+already-held courses are never duplicated or reset. A `JOB` rule whose job is
+deleted is silently dropped.
+
+`autoAssign` shape: `{ "enabled": true,
+"rules": [{ "kind": "GENDER", "value": "MALE" }, { "kind": "JOB", "value": "…" }] }`.
+
 ### `POST /learning-paths`
 
-Body `{ "name": "Onboarding" }` (3–120 chars, unique → `409 DUPLICATE_RESOURCE`).
-→ `201 { learningPath }` with `courseCount: 0`.
+Body `{ "name": "Onboarding", "autoAssign": { "enabled": true, "rules": […] } }`
+(3–120 chars, unique → `409 DUPLICATE_RESOURCE`; `autoAssign` optional, ≤ 20
+rules, `GENDER` values must be `MALE`/`FEMALE`, `JOB` values must exist →
+`404 JOB_NOT_FOUND`). → `201 { learningPath }` with `courseCount: 0`.
 
 ### `GET /learning-paths?search=&page=&pageSize=`
 
-→ `200 { learningPaths, meta }`; each item has `courseCount` and
-`assignedStudentCount`.
+→ `200 { learningPaths, meta }`; each item has `courseCount`,
+`assignedStudentCount` and `autoAssign`.
 
 ### `GET /learning-paths/:id`
 
-→ `200 { learningPath }` with ordered `courses`:
+→ `200 { learningPath }` with `autoAssign` and ordered `courses`:
 
 ```json
 {
@@ -316,8 +342,11 @@ Same query filters and `200 { students, meta }` shape as
 unlinking a student automatically makes them eligible again — there is no status
 rule to apply. `404 LEARNING_PATH_NOT_FOUND` when the path is absent.
 
-### `PATCH /learning-paths/:id` — rename. `DELETE /learning-paths/:id` — `204`,
-or `409 LEARNING_PATH_IN_USE` while students are actively assigned.
+### `PATCH /learning-paths/:id` — rename (`{ "name" }`) and/or replace the
+auto-assignment (`{ "autoAssign": { "enabled", "rules" } }`; rules replaced
+wholesale, same validation as create). At least one field required.
+`DELETE /learning-paths/:id` — `204`, or `409 LEARNING_PATH_IN_USE` while
+students are actively assigned.
 
 ### `PUT /learning-paths/:id/courses` — atomic reorder (≤ 50 courses)
 
