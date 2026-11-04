@@ -1309,6 +1309,7 @@ video[controls="false"]::-webkit-media-controls-seek-forward-button {
 .sp-uploader-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; color: #5E6666; font-size: 10px; font-weight: 800; }
 .sp-upload-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .sp-upload-button { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 13px; border: 1px solid #E3D4C8; border-radius: 10px; color: var(--brown); background: var(--white); font-size: 10.5px; font-weight: 800; cursor: pointer; transition: background .18s ease, border-color .18s ease; }
+.sp-upload-button.is-busy { opacity: .65; cursor: default; pointer-events: none; }
 .sp-upload-button .icon { width: 16px; height: 16px; }
 .sp-upload-button:hover { border-color: #E9B99D; background: #FFF5EE; }
 .sp-record-button { display: inline-flex; align-items: center; gap: 7px; min-height: 38px; padding: 0 13px; border: 1px solid #F0D5CB; border-radius: 10px; color: #A1472E; background: #FFF6F1; font: inherit; font-size: 10.5px; font-weight: 800; cursor: pointer; }

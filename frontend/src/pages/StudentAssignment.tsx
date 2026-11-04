@@ -20,6 +20,11 @@ const MAX_SUBMISSION_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
 const SEEK_TOLERANCE_SECONDS = 1;
 
+const IMAGE_MAX_EDGE = 1600;
+const IMAGE_JPEG_QUALITY = 0.75;
+/** Below this size re-encoding rarely helps; skip the canvas work. */
+const IMAGE_COMPRESS_THRESHOLD = 300 * 1024;
+
 /**
  * Browsers expose the microphone only in a secure context, so plain HTTP hides
  * `navigator.mediaDevices` entirely — no code here can bring it back, the only
@@ -51,6 +56,39 @@ function localId() {
     return cryptoApi.randomUUID();
   }
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
+/**
+ * Downscale + re-encode an image draft as JPEG so photos of notes fit the
+ * submission budget. Returns the original file when compression can't shrink it.
+ */
+async function compressImage(file: File): Promise<File> {
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+    const scale = Math.min(1, IMAGE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale));
+    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext('2d');
+    if (!context) return file;
+    // JPEG has no alpha channel; white matches the page background.
+    context.fillStyle = '#FFFFFF';
+    context.fillRect(0, 0, width, height);
+    context.drawImage(bitmap, 0, 0, width, height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/jpeg', IMAGE_JPEG_QUALITY),
+    );
+    if (!blob || blob.size >= file.size) return file;
+    const base = file.name.replace(/\.[^.]+$/, '') || 'image';
+    return new File([blob], `${base}.jpg`, { type: 'image/jpeg' });
+  } catch {
+    return file;
+  } finally {
+    bitmap?.close();
+  }
 }
 
 function parseDateOnly(value: string) {
@@ -109,6 +147,7 @@ export default function StudentAssignment() {
   const [detail, setDetail] = useState<StudentAssignmentDetail | null>(null);
   const [questions, setQuestions] = useState<StudentQuestion[]>([]);
   const [uploadDrafts, setUploadDrafts] = useState<UploadDraft[]>([]);
+  const [imageBusy, setImageBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -553,43 +592,54 @@ export default function StudentAssignment() {
     }
   };
 
-  const pickImages = (files: FileList | null) => {
+  const pickImages = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
-    let room = MAX_IMAGES - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
-    let free = MAX_SUBMISSION_BYTES - usedBytes;
-    const accepted: UploadDraft[] = [];
-    for (const file of Array.from(files)) {
-      if (room <= 0) {
-        show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور.`, 'error');
-        break;
+    setImageBusy(true);
+    try {
+      let room = MAX_IMAGES - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
+      let free = MAX_SUBMISSION_BYTES - usedBytes;
+      const accepted: UploadDraft[] = [];
+      for (const file of Array.from(files)) {
+        if (room <= 0) {
+          show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور.`, 'error');
+          break;
+        }
+        if (!file.type.startsWith('image/')) {
+          show(`الملف \u2068${file.name}\u2069 ليس صورة.`, 'error');
+          continue;
+        }
+        if (file.type.toLowerCase() === 'image/svg+xml') {
+          show('الصور المتجهة غير مسموح بها.', 'error');
+          continue;
+        }
+        const candidate =
+          file.size > IMAGE_COMPRESS_THRESHOLD ? await compressImage(file) : file;
+        if (candidate.size > free) {
+          const sizeLabel =
+            candidate !== file
+              ? `${formatBytes(candidate.size)} بعد الضغط`
+              : formatBytes(candidate.size);
+          show(
+            `حجم الملف \u2068${file.name}\u2069 (${sizeLabel}) يتجاوز المساحة المتبقية، وهي ` +
+              `${formatBytes(free)} من الحد الأقصى لحجم التسليم البالغ ${formatBytes(MAX_SUBMISSION_BYTES)}.`,
+            'error',
+          );
+          continue;
+        }
+        free -= candidate.size;
+        room -= 1;
+        accepted.push({
+          id: localId(),
+          type: 'IMAGE',
+          fileName: candidate.name,
+          mimeType: candidate.type,
+          file: candidate,
+        });
       }
-      if (!file.type.startsWith('image/')) {
-        show(`الملف \u2068${file.name}\u2069 ليس صورة.`, 'error');
-        continue;
-      }
-      if (file.type.toLowerCase() === 'image/svg+xml') {
-        show('الصور المتجهة غير مسموح بها.', 'error');
-        continue;
-      }
-      if (file.size > free) {
-        show(
-          `حجم الملف \u2068${file.name}\u2069 (${formatBytes(file.size)}) يتجاوز المساحة المتبقية، وهي ` +
-            `${formatBytes(free)} من الحد الأقصى لحجم التسليم البالغ ${formatBytes(MAX_SUBMISSION_BYTES)}.`,
-          'error',
-        );
-        continue;
-      }
-      free -= file.size;
-      room -= 1;
-      accepted.push({
-        id: localId(),
-        type: 'IMAGE',
-        fileName: file.name,
-        mimeType: file.type,
-        file,
-      });
+      if (accepted.length > 0) setUploadDrafts((current) => [...current, ...accepted]);
+    } finally {
+      setImageBusy(false);
     }
-    if (accepted.length > 0) setUploadDrafts((current) => [...current, ...accepted]);
   };
 
   const pickVoiceFile = (files: FileList | null) => {
@@ -1067,16 +1117,17 @@ export default function StudentAssignment() {
                     </span>
                   </div>
                   <div className="sp-upload-actions">
-                    <label className="sp-upload-button">
+                    <label className={`sp-upload-button${imageBusy ? ' is-busy' : ''}`}>
                       <Icon name="camera" />
-                      اختيار صور
+                      {imageBusy ? 'جارٍ معالجة الصور…' : 'اختيار صور'}
                       <input
                         type="file"
                         accept="image/*"
                         multiple
                         hidden
+                        disabled={imageBusy}
                         onChange={(event) => {
-                          pickImages(event.target.files);
+                          void pickImages(event.target.files);
                           event.target.value = '';
                         }}
                       />
