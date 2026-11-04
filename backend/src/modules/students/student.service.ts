@@ -4,6 +4,7 @@ import { parseDateOnly, todayUtc } from "../../lib/dates";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { LEARNER_PRISMA_ROLES, isLearnerRole, type ApiRole } from "../../lib/roles";
+import { removeStoredFiles } from "../../lib/storage";
 import { AppError } from "../../middleware/error";
 import { hashPassword } from "../../lib/password";
 import { autoAssignPathsToUser } from "../learning-paths/auto-assign.service";
@@ -113,6 +114,36 @@ export async function activateStudent(id: string) {
   return updated;
 }
 
+export async function inactivateStudent(id: string) {
+  const student = await prisma.user.findUnique({
+    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    select: { id: true, status: true },
+  });
+  if (!student) {
+    throw new AppError(
+      404,
+      "STUDENT_NOT_FOUND",
+      "The requested student was not found.",
+    );
+  }
+
+  if (student.status === "INACTIVE") {
+    throw new AppError(
+      409,
+      "ACCOUNT_ALREADY_INACTIVE",
+      "This account is already inactive.",
+    );
+  }
+
+  // Assignments and history stay untouched; authenticate re-reads the user on
+  // every request, so this also ends any session the learner already has open.
+  return prisma.user.update({
+    where: { id },
+    data: { status: "INACTIVE" },
+    select: studentSelect,
+  });
+}
+
 export async function promoteStudent(id: string, input: PromoteStudentInput) {
   const target = await prisma.user.findUnique({
     where: { id },
@@ -193,7 +224,10 @@ export async function setStudentRole(id: string, role: StudentRoleInput["role"])
 export async function deleteStudent(id: string) {
   const student = await prisma.user.findUnique({
     where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
-    select: { id: true, name: true },
+    select: {
+      id: true,
+      accountRequest: { select: { id: true } },
+    },
   });
   if (!student) {
     throw new AppError(
@@ -203,31 +237,25 @@ export async function deleteStudent(id: string) {
     );
   }
 
-  // Deleting a user cascades to assignments, answers, submissions, and path
-  // links, so an account with training history must not be removed.
-  const [assignments, answers, submissions, pathLinks] = await Promise.all([
-    prisma.userCourseAssignment.count({ where: { user_id: id } }),
-    prisma.questionSubmission.count({ where: { userId: id } }),
-    prisma.courseSubmission.count({ where: { userId: id } }),
-    prisma.userLearningPath.count({ where: { user_id: id } }),
-  ]);
+  // The rows cascade away with the user; the attachment bytes on disk do not,
+  // so their paths are collected first and removed after the commit.
+  const attachments = await prisma.courseSubmissionAttachment.findMany({
+    where: { submission: { userId: id } },
+    select: { filePath: true },
+  });
 
-  const blockers = [
-    assignments > 0 && `${assignments} course assignment(s)`,
-    answers > 0 && `${answers} answered question(s)`,
-    submissions > 0 && `${submissions} course submission(s)`,
-    pathLinks > 0 && `${pathLinks} learning-path assignment(s)`,
-  ].filter((blocker): blocker is string => Boolean(blocker));
+  await prisma.$transaction(async (tx) => {
+    // The originating signup request is part of the account's data.
+    if (student.accountRequest) {
+      await tx.accountRequest.delete({ where: { id: student.accountRequest.id } });
+    }
+    // Assignments, answers, submissions, path links, stats, performance logs,
+    // push subscriptions and reset tokens go with the user via foreign keys.
+    await tx.user.delete({ where: { id } });
+  });
 
-  if (blockers.length > 0) {
-    throw new AppError(
-      409,
-      "STUDENT_NOT_DELETABLE",
-      `"${student.name}" cannot be deleted because the account has ${blockers.join(", ")}. Deactivate the account instead.`,
-    );
-  }
-
-  await prisma.user.delete({ where: { id } });
+  // Best-effort; the reconcile script sweeps any orphaned files.
+  await removeStoredFiles(attachments.map((attachment) => attachment.filePath));
 }
 
 export async function getStudentById(id: string, viewer: RosterViewer) {

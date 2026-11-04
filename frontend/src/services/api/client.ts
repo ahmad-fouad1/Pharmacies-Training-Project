@@ -265,6 +265,12 @@ export const api = {
     });
   },
 
+  inactivateStudent(id: string) {
+    return request<{ student: StudentListItem }>(`/students/${id}/inactivate`, {
+      method: 'PATCH',
+    });
+  },
+
   updateStudentEmail(id: string, email: string) {
     return request<{ id: string; name: string; email: string }>(`/students/${id}/email`, {
       method: 'PATCH',

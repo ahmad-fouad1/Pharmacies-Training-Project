@@ -2461,6 +2461,33 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
+    delete:
+      operationId: deleteStudent
+      tags: [Students]
+      summary: Remove a student account and all their data
+      description: >-
+        Admin only. Hard-deletes a learner with everything related to the
+        account: assignments, answered questions, submissions, uploaded
+        attachment files, learning-path memberships, learning stats,
+        performance logs, push subscriptions, reset tokens and the originating
+        signup request. Irreversible — deactivate with
+        PATCH /api/v1/students/{id}/inactivate for a reversible alternative.
+      responses:
+        '204':
+          description: Deleted.
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: STUDENT_NOT_FOUND (also for admin ids — the directory only exposes learners, MANAGER included).
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '429': { $ref: '#/components/responses/RateLimited' }
+        '500': { $ref: '#/components/responses/ServerError' }
+  /api/v1/students/{id}/activate:
+    parameters:
+      - $ref: '#/components/parameters/studentId'
     patch:
       operationId: activateStudent
       tags: [Students]
@@ -2494,18 +2521,32 @@ paths:
               schema: { $ref: '#/components/schemas/Error' }
         '429': { $ref: '#/components/responses/RateLimited' }
         '500': { $ref: '#/components/responses/ServerError' }
-    delete:
-      operationId: deleteStudent
+  /api/v1/students/{id}/inactivate:
+    parameters:
+      - $ref: '#/components/parameters/studentId'
+    patch:
+      operationId: inactivateStudent
       tags: [Students]
-      summary: Remove a student account
+      summary: Deactivate a student account
       description: >-
-        Admin only. Hard-deletes a student with no training history. Any course
-        assignments, answered questions, submissions, or learning-path links
-        block the delete with STUDENT_NOT_DELETABLE naming the blockers —
-        deactivate the account instead.
+        Admin only. Sets an ACTIVE or SUSPENDED learner to INACTIVE so they can
+        no longer sign in — the non-destructive alternative to
+        DELETE /api/v1/students/{id} for accounts with training history.
+        Assignments, submissions and learning-path memberships are left
+        untouched, and authorization re-reads the account status on every
+        request, so any session the learner already holds stops working
+        immediately. Inactivating an already-inactive account returns
+        ACCOUNT_ALREADY_INACTIVE.
       responses:
-        '204':
-          description: Deleted.
+        '200':
+          description: Deactivated.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  student: { $ref: '#/components/schemas/StudentListItem' }
+                required: [student]
         '400': { $ref: '#/components/responses/ValidationError' }
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
@@ -2515,7 +2556,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '409':
-          description: STUDENT_NOT_DELETABLE — the account still has training history.
+          description: ACCOUNT_ALREADY_INACTIVE.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

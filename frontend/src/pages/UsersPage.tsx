@@ -122,7 +122,7 @@ export default function UsersPage() {
   const [detailId, setDetailId] = useState('');
   const [detail, setDetail] = useState<StudentDetail | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [deleteConfirmWord, setDeleteConfirmWord] = useState('');
   const detailRef = useRef<HTMLDialogElement>(null);
 
   const [promoteEmail, setPromoteEmail] = useState('');
@@ -257,7 +257,7 @@ export default function UsersPage() {
   const openDetail = async (id: string) => {
     setDetailId(id);
     setDetail(null);
-    setConfirmDelete(false);
+    setDeleteConfirmWord('');
     setDetailLoading(true);
     detailRef.current?.showModal();
     try {
@@ -276,7 +276,7 @@ export default function UsersPage() {
     detailRef.current?.close();
     setDetailId('');
     setDetail(null);
-    setConfirmDelete(false);
+    setDeleteConfirmWord('');
   };
 
   const activateStudent = async (id: string) => {
@@ -292,6 +292,24 @@ export default function UsersPage() {
       }
     } catch (err) {
       show(err instanceof Error ? err.message : 'تعذّر تفعيل الحساب.', 'error');
+    } finally {
+      setBusyId('');
+    }
+  };
+
+  const inactivateStudent = async (id: string) => {
+    setBusyId(id);
+    try {
+      await api.inactivateStudent(id);
+      show('تم تعطيل الحساب. لن يتمكن المستخدم من تسجيل الدخول حتى إعادة تفعيله.');
+      notifyDataChanged();
+      setReload((current) => current + 1);
+      if (detailId === id) {
+        const refreshed = await api.getStudent(id).catch(() => null);
+        if (refreshed) setDetail(refreshed.student);
+      }
+    } catch (err) {
+      show(err instanceof Error ? err.message : 'تعذّر تعطيل الحساب.', 'error');
     } finally {
       setBusyId('');
     }
@@ -927,7 +945,7 @@ export default function UsersPage() {
         onClose={() => {
           setDetailId('');
           setDetail(null);
-          setConfirmDelete(false);
+          setDeleteConfirmWord('');
         }}
       >
         <div className="dialog-header">
@@ -985,117 +1003,140 @@ export default function UsersPage() {
                 <WhatsAppButton phoneNumber={detail.phone} label="تواصل عبر واتساب" />
               </div>
 
-              <Link
-                className="button button-outline dialog-profile-link"
-                to={`/users/${detail.id}/profile`}
-                onClick={closeDetail}
-              >
-                <Icon name="activity" />
-                الملف الإحصائي
-              </Link>
-
-              {/* Email, password and role management stay administrator-only. */}
+              {/* Account management stays administrator-only, grouped by purpose. */}
               {isAdmin && (
-                <div className="dialog-user-actions">
-                  {!detail.email && (
-                    <button
-                      type="button"
-                      className="button button-outline"
-                      onClick={openEmailDialog}
-                    >
-                      <Icon name="mail" />
-                      إضافة بريد إلكتروني
-                    </button>
-                  )}
-                  {detail.email && (
-                    <button
-                      type="button"
-                      className="button button-outline"
-                      onClick={openEmailDialog}
-                    >
-                      <Icon name="edit" />
-                      تغيير البريد الإلكتروني
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="button button-outline"
-                    onClick={openPasswordDialog}
-                  >
-                    <Icon name="lock" />
-                    إعادة تعيين كلمة المرور
-                  </button>
-                  <button
-                    type="button"
-                    className="button button-outline"
-                    disabled={busyId === detail.id}
-                    onClick={() =>
-                      void setLearnerRole(
-                        detail,
-                        detail.role === 'MANAGER' ? 'STUDENT' : 'MANAGER',
-                      )
-                    }
-                  >
-                    <Icon name="shield" />
-                    {detail.role === 'MANAGER' ? 'تعيين كمتدرّب' : 'تعيين كمدير الفرع'}
-                  </button>
-                </div>
-              )}
+                <div className="up-dialog-sections">
+                  <section className="up-dialog-section">
+                    <h3 className="up-dialog-section-title">
+                      <Icon name="shield" />
+                      حالة الحساب
+                      <span className={`up-status up-status-${STATUS_META[detail.status].tone}`}>
+                        {STATUS_META[detail.status].label}
+                      </span>
+                    </h3>
+                    <div className="up-dialog-section-grid">
+                      {detail.status === 'ACTIVE' ? (
+                        <button
+                          type="button"
+                          className="button button-outline is-danger"
+                          disabled={busyId === detail.id}
+                          onClick={() => void inactivateStudent(detail.id)}
+                        >
+                          <Icon name="lock" />
+                          تعطيل الحساب
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="button button-accept"
+                          disabled={busyId === detail.id}
+                          onClick={() => void activateStudent(detail.id)}
+                        >
+                          <Icon name="check" />
+                          تفعيل الحساب
+                        </button>
+                      )}
+                    </div>
+                  </section>
 
-              {confirmDelete && (
-                <p className="sp-replace-warning">
-                  <Icon name="close" />
-                  حذف هذا المستخدم نهائي، ولن يتم إذا كان لديه سجل تدريب.
-                  عند الشك، عطّل الحساب بدلًا من حذفه.
-                </p>
+                  <section className="up-dialog-section">
+                    <h3 className="up-dialog-section-title">
+                      <Icon name="mail" />
+                      بيانات الحساب
+                    </h3>
+                    <div className="up-dialog-section-grid">
+                      <button
+                        type="button"
+                        className="button button-outline"
+                        onClick={openEmailDialog}
+                      >
+                        <Icon name="edit" />
+                        {detail.email ? 'تغيير البريد الإلكتروني' : 'إضافة بريد إلكتروني'}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-outline"
+                        onClick={openPasswordDialog}
+                      >
+                        <Icon name="lock" />
+                        إعادة تعيين كلمة المرور
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="up-dialog-section">
+                    <h3 className="up-dialog-section-title">
+                      <Icon name="shield" />
+                      الصلاحيات
+                    </h3>
+                    <div className="up-dialog-section-grid">
+                      <button
+                        type="button"
+                        className="button button-outline"
+                        disabled={busyId === detail.id}
+                        onClick={() =>
+                          void setLearnerRole(
+                            detail,
+                            detail.role === 'MANAGER' ? 'STUDENT' : 'MANAGER',
+                          )
+                        }
+                      >
+                        <Icon name="shield" />
+                        {detail.role === 'MANAGER' ? 'تعيين كمتدرّب' : 'تعيين كمدير الفرع'}
+                      </button>
+                      <button
+                        type="button"
+                        className="button button-promote"
+                        onClick={openPromote}
+                      >
+                        <Icon name="shield" />
+                        ترقية إلى مدير النظام
+                      </button>
+                    </div>
+                  </section>
+
+                  <section className="up-dialog-section up-dialog-section-danger">
+                    <h3 className="up-dialog-section-title">
+                      <Icon name="trash" />
+                      منطقة الخطر
+                    </h3>
+                    <p className="sp-replace-warning">
+                      <Icon name="close" />
+                      حذف هذا المستخدم نهائي ولا يمكن التراجع عنه: ستُحذف كل بيانات
+                      التدريب الخاصة به — المهام والإجابات والتسليمات والملفات المرفوعة.
+                    </p>
+                    <label className="up-delete-confirm" htmlFor="deleteConfirmWord">
+                      <span>للتأكيد، اكتب كلمة «حذف» ثم اضغط الزر.</span>
+                      <input
+                        id="deleteConfirmWord"
+                        type="text"
+                        dir="auto"
+                        autoComplete="off"
+                        spellCheck={false}
+                        maxLength={10}
+                        placeholder="حذف"
+                        value={deleteConfirmWord}
+                        onChange={(event) => setDeleteConfirmWord(event.target.value)}
+                      />
+                    </label>
+                    <div className="up-dialog-section-grid">
+                      <button
+                        type="button"
+                        className="button button-danger"
+                        disabled={deleteConfirmWord.trim() !== 'حذف' || busyId === detail.id}
+                        onClick={() => void removeStudent(detail.id)}
+                      >
+                        <Icon name="trash" />
+                        حذف الحساب نهائيًا
+                      </button>
+                    </div>
+                  </section>
+                </div>
               )}
             </>
           )}
         </div>
         <div className="dialog-actions">
-          {isAdmin && detail && detail.status !== 'ACTIVE' && (
-            <button
-              type="button"
-              className="button button-accept"
-              disabled={busyId === detail.id}
-              onClick={() => void activateStudent(detail.id)}
-            >
-              <Icon name="check" />
-              تفعيل
-            </button>
-          )}
-          {isAdmin && detail && (
-            <button
-              type="button"
-              className="button button-promote"
-              onClick={openPromote}
-            >
-              <Icon name="shield" />
-              ترقية
-            </button>
-          )}
-          {isAdmin &&
-            detail &&
-            (confirmDelete ? (
-              <button
-                type="button"
-                className="button button-remove"
-                disabled={busyId === detail.id}
-                onClick={() => void removeStudent(detail.id)}
-              >
-                <Icon name="trash" />
-                تأكيد الحذف
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="button button-outline is-danger"
-                onClick={() => setConfirmDelete(true)}
-              >
-                <Icon name="trash" />
-                حذف
-              </button>
-            ))}
           <button type="button" className="button button-outline" onClick={closeDetail}>
             إغلاق
           </button>

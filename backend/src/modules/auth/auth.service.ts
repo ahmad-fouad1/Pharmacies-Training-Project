@@ -77,7 +77,7 @@ export async function login(input: unknown) {
       "ACCOUNT_NOT_ACTIVE",
       user.status === "SUSPENDED"
         ? "This account is suspended."
-        : "This account is awaiting administrator activation.",
+        : "This account is inactive.",
     );
   }
 

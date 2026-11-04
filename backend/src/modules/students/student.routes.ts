@@ -22,6 +22,7 @@ import {
   getStudentById,
   listStudents,
   activateStudent,
+  inactivateStudent,
   promoteStudent,
   deleteStudent,
   setStudentRole,
@@ -101,6 +102,19 @@ studentRouter.patch(
   async (req, res) => {
     const { id } = readValidated<StudentIdParam>(req, "params");
     const student = await activateStudent(id);
+    return res.status(200).json({ student });
+  },
+);
+
+// PATCH /api/v1/students/:id/inactivate — block a learner from signing in
+// without deleting their account or training history.
+studentRouter.patch(
+  "/:id/inactivate",
+  adminOnly,
+  validate({ params: studentIdParamSchema }),
+  async (req, res) => {
+    const { id } = readValidated<StudentIdParam>(req, "params");
+    const student = await inactivateStudent(id);
     return res.status(200).json({ student });
   },
 );

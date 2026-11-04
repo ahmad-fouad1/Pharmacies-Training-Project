@@ -12,8 +12,6 @@ export const arabicErrorMessages: Readonly<Record<string, string>> = {
 
   // ---- Students & users ------------------------------------------------
   STUDENT_NOT_FOUND: 'لم يتم العثور على المتدرّب.',
-  STUDENT_NOT_DELETABLE:
-    'لا يمكن حذف هذا الحساب لوجود سجل تدريبى. يمكنك إيقاف تنشيطه بدلًا من ذلك.',
   USER_NOT_FOUND: 'لم يتم العثور على المستخدم.',
   USER_IS_ADMIN: 'لا يمكن تعديل حسابات المسؤولين من هذه الصفحة.',
   USER_ALREADY_ADMIN: 'هذا الحساب مسؤول بالفعل.',
@@ -22,6 +20,7 @@ export const arabicErrorMessages: Readonly<Record<string, string>> = {
   ADMIN_RESET_NOT_ALLOWED: 'يمكن إعادة تعيين كلمة المرور لحسابات المتدرّبين فقط.',
   EMAIL_IN_USE: 'هذا البريد الإلكتروني مسجَّل لحساب آخر.',
   ACCOUNT_ALREADY_ACTIVE: 'هذا الحساب مُفعَّل بالفعل.',
+  ACCOUNT_ALREADY_INACTIVE: 'هذا الحساب معطَّل بالفعل.',
 
   // ---- Account requests ------------------------------------------------
   ACCOUNT_REQUEST_NOT_FOUND: 'لم يتم العثور على طلب إنشاء الحساب.',

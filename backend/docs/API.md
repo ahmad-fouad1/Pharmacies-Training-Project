@@ -816,12 +816,26 @@ they file account requests instead (see *Account requests*). Activating an
 already-active account returns `409 ACCOUNT_ALREADY_ACTIVE`. → `200 { student }`
 with the directory shape above.
 
-### `DELETE /students/:id` — remove a student
+### `PATCH /students/:id/inactivate` — deactivate an account
 
-Hard-deletes a student account **without** training history. Any course
-assignments, answered questions, submissions, or learning-path links block the
-delete with `409 STUDENT_NOT_DELETABLE` naming every blocker — deactivate the
-account instead. → `204` empty body.
+Admin-only, learner accounts only (`STUDENT`/`MANAGER`). Sets the account to
+`INACTIVE` so the student can no longer sign in — the non-destructive
+alternative to `DELETE /students/:id` for accounts with training history.
+Assignments, submissions and learning-path links are left untouched, and
+`PATCH /students/:id/activate` restores the account as it was. Inactivating an
+already-inactive account returns `409 ACCOUNT_ALREADY_INACTIVE`. → `200 { student }`
+with the directory shape above.
+
+### `DELETE /students/:id` — remove a student and all their data
+
+Hard-deletes a learner account **with** everything related to it: course
+assignments, answered questions, course submissions, uploaded attachment files,
+learning-path memberships, learning stats, performance logs, push subscriptions,
+password-reset tokens and the originating signup request. Foreign keys cascade
+for the rows; attachment bytes on disk are removed right after the commit
+(best-effort, with the reconcile script as a backstop). Irreversible — any open
+session dies on its next request because authorization re-reads the database.
+Administrator accounts are never deletable through this route. → `204` empty body.
 
 ### `PATCH /students/:id/email` — set a student's email
 
@@ -863,7 +877,7 @@ expire; tokens are stateless JWTs.
 | `BRANCH_NOT_FOUND`, `JOB_NOT_FOUND` | 404 | Registration reference missing |
 | `STUDENT_NOT_FOUND` | 404 | No learner with that id — or, for a manager, none outside their branch |
 | `ACCOUNT_ALREADY_ACTIVE` | 409 | Activate on an already-active account |
-| `STUDENT_NOT_DELETABLE` | 409 | Student still has training history |
+| `ACCOUNT_ALREADY_INACTIVE` | 409 | Inactivate on an already-inactive account |
 | `USER_ALREADY_ADMIN` | 409 | Promote on an account that is already an admin |
 | `USER_IS_ADMIN` | 409 | `PATCH /students/:id/role` targeting an administrator |
 | `EMAIL_IN_USE` | 409 | Promote with an email another account holds |

@@ -251,7 +251,21 @@ a.button { text-decoration: none; }
 
 /* WhatsApp contact button ------------------------------------------------ */
 .dialog-user-contact { margin: 14px 0 0; display: flex; justify-content: center; }
-.dialog-user-actions { margin-top: 12px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+.up-dialog-sections { margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.up-dialog-section { padding: 13px 14px; border: 1px solid #EEEFE9; border-radius: 14px; background: #FCFCF9; }
+.up-dialog-section-title { display: flex; align-items: center; gap: 6px; margin: 0 0 10px; color: #717772; font: 800 11px var(--font-heading); }
+.up-dialog-section-title .icon { width: 14px; height: 14px; color: var(--orange); }
+.up-dialog-section-title .up-status { margin-inline-start: auto; }
+.up-dialog-section-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; }
+.up-dialog-section-grid .button { width: 100%; white-space: normal; }
+.up-dialog-section-danger { border-color: #F0DCD3; background: #FEFAF7; }
+.up-dialog-section-danger .up-dialog-section-title { color: #A1472E; }
+.up-dialog-section-danger .up-dialog-section-title .icon { color: #A1472E; }
+.up-dialog-section-danger .sp-replace-warning { margin: 0 0 10px; }
+.up-delete-confirm { display: flex; flex-direction: column; gap: 6px; margin: 0 0 10px; }
+.up-delete-confirm span { color: #8C5A45; font-size: 10px; font-weight: 700; }
+.up-delete-confirm input { width: 100%; min-height: 36px; padding: 0 12px; border: 1px solid #E3B4A2; border-radius: 9px; color: var(--charcoal); background: var(--white); font-size: 12px; }
+.up-delete-confirm input:focus { outline: none; border-color: #C9452B; box-shadow: 0 0 0 3px rgba(201, 69, 43, .12); }
 .whatsapp-button { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border: none; border-radius: 12px; background: #25D366; color: var(--white); font-weight: 700; font-size: 12px; cursor: pointer; transition: background .18s ease, transform .12s ease; box-shadow: 0 3px 10px rgba(37, 211, 102, .25); }
 .whatsapp-button:hover:not(:disabled) { background: #20BA5A; transform: translateY(-1px); box-shadow: 0 5px 14px rgba(37, 211, 102, .3); }
 .whatsapp-button:active { transform: translateY(0); }
@@ -1425,7 +1439,6 @@ a.course-action { text-decoration: none; }
 .up-role-tag { display: inline-block; margin-inline-start: 7px; padding: 2px 7px; border-radius: 99px; background: var(--green-tint); color: var(--sage-dark); font: 800 8.5px var(--font-heading); font-style: normal; white-space: nowrap; }
 /* The dialog styles every bare span in the user block; the badge keeps its own colours. */
 .dialog-user span.up-role-tag { align-self: flex-start; color: var(--sage-dark); font-size: 8.5px; }
-.dialog-profile-link { width: fit-content; margin: 12px auto 0; }
 .action-accept { color: #2F6338; background: #EAF4E6; border-color: #D7E5D2; }
 .action-accept:hover:not(:disabled) { color: var(--white); background: #2F6338; }
 
