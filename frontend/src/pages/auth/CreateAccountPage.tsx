@@ -25,6 +25,7 @@ export default function CreateAccountPage() {
   const [error, setError] = useState('');
   const [createdPhone, setCreatedPhone] = useState('');
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const setField = (key: keyof typeof form, value: string) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -299,12 +300,12 @@ export default function CreateAccountPage() {
 
             <div className="form-field">
               <label htmlFor="create-password">كلمة المرور</label>
-              <div className="input-wrap">
+              <div className="input-wrap has-eye">
                 <Icon name="lock" />
                 <input
                   id="create-password"
                   name="password"
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
                   placeholder="4 أحرف على الأقل"
                   minLength={4}
@@ -312,6 +313,14 @@ export default function CreateAccountPage() {
                   onChange={(event) => setField('password', event.target.value)}
                   required
                 />
+                <button
+                  className="auth-eye"
+                  type="button"
+                  aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  onClick={() => setShowPassword((value) => !value)}
+                >
+                  <Icon name="eye" />
+                </button>
               </div>
             </div>
 

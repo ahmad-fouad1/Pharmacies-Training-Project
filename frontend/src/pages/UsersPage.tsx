@@ -661,17 +661,20 @@ export default function UsersPage() {
               })}
             </div>
             <div className="course-toolbar-actions">
-              <label className="course-search" htmlFor="directorySearch">
+              <label className="course-search" htmlFor="usersRosterSearch">
                 <Icon name="search" />
                 <input
-                  id="directorySearch"
-                  name="directorySearch"
+                  id="usersRosterSearch"
+                  name="usersRosterSearch"
                   type="search"
                   dir="auto"
                   placeholder="ابحث بالاسم أو رقم الهاتف..."
                   autoComplete="off"
                   spellCheck={false}
                   maxLength={120}
+                  // readOnly stops Chrome from offering its saved-email autofill here.
+                  readOnly
+                  onFocus={(event) => event.target.removeAttribute('readonly')}
                   value={searchInput}
                   onChange={(event) => setSearchInput(event.target.value)}
                 />

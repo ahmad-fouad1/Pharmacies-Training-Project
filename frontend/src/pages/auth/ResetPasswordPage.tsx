@@ -12,6 +12,8 @@ export default function ResetPasswordPage() {
 
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -90,12 +92,12 @@ export default function ResetPasswordPage() {
               <form className="auth-form" onSubmit={submit}>
                 <div className="form-field">
                   <label htmlFor="new-password">كلمة المرور الجديدة</label>
-                  <div className="input-wrap">
+                  <div className="input-wrap has-eye">
                     <Icon name="lock" />
                     <input
                       id="new-password"
                       name="password"
-                      type="password"
+                      type={showNewPassword ? 'text' : 'password'}
                       autoComplete="new-password"
                       placeholder="8 أحرف على الأقل"
                       minLength={8}
@@ -103,17 +105,25 @@ export default function ResetPasswordPage() {
                       onChange={(event) => setPassword(event.target.value)}
                       required
                     />
+                    <button
+                      className="auth-eye"
+                      type="button"
+                      aria-label={showNewPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      onClick={() => setShowNewPassword((value) => !value)}
+                    >
+                      <Icon name="eye" />
+                    </button>
                   </div>
                 </div>
 
                 <div className="form-field">
                   <label htmlFor="confirm-password">تأكيد كلمة المرور</label>
-                  <div className="input-wrap">
+                  <div className="input-wrap has-eye">
                     <Icon name="lock" />
                     <input
                       id="confirm-password"
                       name="confirmPassword"
-                      type="password"
+                      type={showConfirmPassword ? 'text' : 'password'}
                       autoComplete="new-password"
                       placeholder="أعد كتابة كلمة المرور الجديدة"
                       minLength={8}
@@ -121,6 +131,14 @@ export default function ResetPasswordPage() {
                       onChange={(event) => setConfirmPassword(event.target.value)}
                       required
                     />
+                    <button
+                      className="auth-eye"
+                      type="button"
+                      aria-label={showConfirmPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                      onClick={() => setShowConfirmPassword((value) => !value)}
+                    >
+                      <Icon name="eye" />
+                    </button>
                   </div>
                 </div>
 
