@@ -1170,11 +1170,15 @@ export default function CreateCourseModal({
                     <label className="ccm-picker-search">
                       <Icon name="search" />
                       <input
+                        name="createCourseUserSearch"
                         type="search"
                         dir="auto"
                         placeholder="ابحث بالاسم…"
                         autoComplete="off"
                         maxLength={120}
+                        // readOnly stops Chrome from offering its saved-email autofill here.
+                        readOnly
+                        onFocus={(event) => event.target.removeAttribute('readonly')}
                         value={userTerm}
                         onChange={(event) => setUserTerm(event.target.value)}
                       />
@@ -1376,11 +1380,15 @@ export default function CreateCourseModal({
                   <label className="ccm-picker-search">
                     <Icon name="search" />
                     <input
+                      name="createCoursePathSearch"
                       type="search"
                       dir="auto"
                       placeholder="ابحث عن المسارات التعليمية…"
                       autoComplete="off"
                       maxLength={120}
+                      // readOnly stops Chrome from offering its saved-email autofill here.
+                      readOnly
+                      onFocus={(event) => event.target.removeAttribute('readonly')}
                       value={pathTerm}
                       onChange={(event) => setPathTerm(event.target.value)}
                     />

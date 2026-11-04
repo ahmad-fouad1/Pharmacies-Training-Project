@@ -355,12 +355,16 @@ export default function Courses() {
               <Icon name="search" />
               <input
                 id="courseSearch"
+                name="coursesPageSearch"
                 ref={searchRef}
                 type="search"
                 dir="auto"
                 placeholder="ابحث في الكورسات…"
                 autoComplete="off"
                 maxLength={120}
+                // readOnly stops Chrome from offering its saved-email autofill here.
+                readOnly
+                onFocus={(event) => event.target.removeAttribute('readonly')}
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
               />

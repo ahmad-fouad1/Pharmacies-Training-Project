@@ -774,10 +774,14 @@ export default function LearningPaths() {
               <Icon name="search" />
               <input
                 id="pathSearch"
+                name="pathsPageSearch"
                 type="search" dir="auto"
                 placeholder="ابحث عن المسارات..."
                 autoComplete="off"
                 maxLength={120}
+                // readOnly stops Chrome from offering its saved-email autofill here.
+                readOnly
+                onFocus={(event) => event.target.removeAttribute('readonly')}
                 value={searchInput}
                 onChange={(event) => setSearchInput(event.target.value)}
               />
@@ -1117,10 +1121,14 @@ export default function LearningPaths() {
                 <label className="course-search lp-picker-search">
                   <Icon name="search" />
                   <input
+                    name="pathCoursePickerSearch"
                     type="search" dir="auto"
                     placeholder="ابحث في دليل الكورسات..."
                     autoComplete="off"
                     maxLength={120}
+                    // readOnly stops Chrome from offering its saved-email autofill here.
+                    readOnly
+                    onFocus={(event) => event.target.removeAttribute('readonly')}
                     value={pickerSearch}
                     onChange={(event) => setPickerSearch(event.target.value)}
                   />

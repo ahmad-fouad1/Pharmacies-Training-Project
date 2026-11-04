@@ -419,10 +419,14 @@ export default function PathAssignmentModal({
           <label className="cas-search">
             <Icon name="search" />
             <input
+              name="pathAssignmentUserSearch"
               type="search"
               dir="auto"
               autoComplete="off"
               placeholder="ابحث بالاسم…"
+              // readOnly stops Chrome from offering its saved-email autofill here.
+              readOnly
+              onFocus={(event) => event.target.removeAttribute('readonly')}
               value={userTerm}
               onChange={(event) => setUserTerm(event.target.value)}
             />
