@@ -5,6 +5,7 @@ import { api } from '../services/api/client';
 import { Icon } from '../components/ui/Icons';
 import WhatsAppButton from '../components/ui/WhatsAppButton';
 import AutoAssignApproveDialog from '../features/account-requests/AutoAssignApproveDialog';
+import UserCoursesPanel from '../features/assignments/UserCoursesPanel';
 import { useToast } from '../components/ui/Toast';
 import { useAuth } from '../contexts/AuthContext';
 import { notifyDataChanged } from '../lib/events';
@@ -136,6 +137,18 @@ export default function UsersPage() {
     requestId: string;
     preview: AccountRequestAutoAssignPreview;
   } | null>(null);
+
+  const [coursesTarget, setCoursesTarget] = useState<{
+    id: string;
+    name: string;
+    anchor: HTMLElement;
+  } | null>(null);
+  const closeCourses = useCallback(() => setCoursesTarget(null), []);
+  const toggleCourses = (student: StudentListItem, anchor: HTMLElement) => {
+    setCoursesTarget((current) =>
+      current?.id === student.id ? null : { id: student.id, name: student.name, anchor },
+    );
+  };
 
   // Email update dialog
   const [emailDialogId, setEmailDialogId] = useState('');
@@ -610,7 +623,10 @@ export default function UsersPage() {
             role="tab"
             aria-selected={tab === 'directory'}
             className={`up-tab${tab === 'directory' ? ' is-active' : ''}`}
-            onClick={() => setTab('directory')}
+            onClick={() => {
+              setTab('directory');
+              setCoursesTarget(null);
+            }}
           >
             <Icon name="users" />
             دليل المستخدمين <span className="up-tab-count">{counts.ALL}</span>
@@ -620,7 +636,10 @@ export default function UsersPage() {
             role="tab"
             aria-selected={tab === 'requests'}
             className={`up-tab${tab === 'requests' ? ' is-active' : ''}`}
-            onClick={() => setTab('requests')}
+            onClick={() => {
+              setTab('requests');
+              setCoursesTarget(null);
+            }}
           >
             <Icon name="plus-user" />
             الطلبات
@@ -732,6 +751,18 @@ export default function UsersPage() {
                           <Icon name="activity" />
                           <span>الإحصائيات</span>
                         </Link>
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            className="course-action action-courses"
+                            aria-haspopup="dialog"
+                            aria-expanded={coursesTarget?.id === student.id}
+                            onClick={(event) => toggleCourses(student, event.currentTarget)}
+                          >
+                            <Icon name="book" />
+                            <span>الكورسات</span>
+                          </button>
+                        )}
                         <button
                           type="button"
                           className="course-action action-review"
@@ -1311,6 +1342,16 @@ export default function UsersPage() {
             requestRef.current?.close();
             setReload((current) => current + 1);
           }}
+        />
+      )}
+
+      {coursesTarget && (
+        <UserCoursesPanel
+          key={coursesTarget.id}
+          userId={coursesTarget.id}
+          userName={coursesTarget.name}
+          anchorEl={coursesTarget.anchor}
+          onClose={closeCourses}
         />
       )}
 
