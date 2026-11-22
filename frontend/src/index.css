@@ -1421,6 +1421,9 @@ video[controls="false"]::-webkit-media-controls-seek-forward-button {
 .up-person-copy { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .up-person-copy strong { color: #292C28; font-family: var(--font-heading); font-size: 11.5px; font-weight: 800; line-height: 1.35; overflow-wrap: anywhere; }
 .up-person-copy span { color: #969C97; font-size: 9.5px; }
+.up-person-copy .up-joined { display: inline-flex; align-items: center; gap: 5px; color: #A9AFA8; font-size: 9px; font-weight: 600; }
+.up-person-copy .up-joined .icon { width: 12px; height: 12px; flex: 0 0 auto; color: #C4CAC2; }
+.up-person-copy .up-joined span { color: inherit; font-size: inherit; font-weight: inherit; }
 .up-cell { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: #5E6666; font-size: 11px; }
 .up-cell .icon { width: 16px; height: 16px; flex: 0 0 auto; color: #7D8580; }
 .up-cell span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -730,6 +730,10 @@ export default function UsersPage() {
                               <em className="up-role-tag">مدير الفرع</em>
                             )}
                           </span>
+                          <span className="up-joined">
+                            <Icon name="calendar" />
+                            <span>انضم في {formatDate(student.createdAt)}</span>
+                          </span>
                         </div>
                       </div>
                       <div className="up-cell up-branch">

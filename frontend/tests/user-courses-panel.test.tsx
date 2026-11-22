@@ -174,6 +174,19 @@ describe('users directory courses button', () => {
     await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
     expect(document.querySelectorAll('.action-courses')).toHaveLength(0);
   });
+
+  it('shows the join date on every row and keeps the server order', async () => {
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    const joined = [...document.querySelectorAll('.up-joined')];
+    expect(joined).toHaveLength(5);
+    joined.forEach((el) => {
+      expect(el.textContent).toContain('انضم في');
+      expect(el.textContent).toContain('2026');
+    });
+    const names = [...document.querySelectorAll('.up-person-copy strong')].map((el) => el.textContent);
+    expect(names).toEqual(ROSTER.map((s) => s.name));
+  });
 });
 
 describe('user courses panel content', () => {
