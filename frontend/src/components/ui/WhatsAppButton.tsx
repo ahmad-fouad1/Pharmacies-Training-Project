@@ -5,27 +5,34 @@ interface WhatsAppButtonProps {
   label?: string;
 }
 
+function toWhatsAppPhone(phoneNumber: string): string {
+  const digits = phoneNumber.replace(/\D/g, '');
+  const withoutInternationalPrefix = digits.startsWith('00') ? digits.slice(2) : digits;
+
+  // Phone numbers entered by this app use Egypt's local 0-prefixed format.
+  if (withoutInternationalPrefix.startsWith('0')) {
+    return `20${withoutInternationalPrefix.slice(1)}`;
+  }
+
+  return withoutInternationalPrefix;
+}
+
 /**
- * Opens WhatsApp with a pre-filled message for the given phone number.
- * Phone should be in international format without + or spaces (e.g., "201555582452").
+ * Opens a WhatsApp conversation for the given phone number.
  */
 export default function WhatsAppButton({ phoneNumber, label }: WhatsAppButtonProps) {
-  const handleClick = () => {
-    // Clean the phone number - remove spaces, dashes, plus signs
-    const cleanPhone = phoneNumber.replace(/[\s\-+]/g, '');
-    const url = `https://api.whatsapp.com/send/?phone=${cleanPhone}&text&type=phone_number&app_absent=0`;
-    window.open(url, '_blank', 'noopener,noreferrer');
-  };
+  const whatsappPhone = toWhatsAppPhone(phoneNumber);
 
   return (
-    <button
-      type="button"
+    <a
+      href={`https://wa.me/${whatsappPhone}`}
+      target="_blank"
+      rel="noopener noreferrer"
       className="whatsapp-button"
-      onClick={handleClick}
       title={`تواصل عبر واتساب (${phoneNumber})`}
     >
       <Icon name="whatsapp" />
       <span>{label || 'واتساب'}</span>
-    </button>
+    </a>
   );
 }
