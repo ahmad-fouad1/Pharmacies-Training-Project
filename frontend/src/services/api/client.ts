@@ -399,11 +399,21 @@ export const api = {
     });
   },
 
-  /** Assign one course to one student, on the course's own default window. */
-  assignCourse(userId: string, courseId: string, skipping?: SkippingPolicy) {
-    return request<{ assignment: { id: string } }>('/assignments', {
+  /** Assign one course to one student, optionally overriding the default window in days. */
+  assignCourse(
+    userId: string,
+    courseId: string,
+    skipping?: SkippingPolicy,
+    durationDays?: number,
+  ) {
+    return request<{ assignment: AdminAssignment }>('/assignments', {
       method: 'POST',
-      body: JSON.stringify({ userId, courseId, skipping }),
+      body: JSON.stringify({
+        userId,
+        courseId,
+        ...(skipping !== undefined ? { skipping } : {}),
+        ...(durationDays !== undefined ? { durationDays } : {}),
+      }),
     });
   },
 

@@ -4,12 +4,21 @@ import { MemoryRouter } from 'react-router-dom';
 
 import UsersPage from '../src/pages/UsersPage';
 import { api } from '../src/services/api/client';
-import type { AdminAssignment, AssignmentStatus, PaginationMeta, StudentListItem } from '../src/types';
+import type {
+  AdminAssignment,
+  AssignmentStatus,
+  CourseListItem,
+  PaginationMeta,
+  StudentListItem,
+} from '../src/types';
 
 vi.mock('../src/services/api/client', () => ({
   api: {
     listStudents: vi.fn(),
     listAssignments: vi.fn(),
+    listCourses: vi.fn(),
+    assignCourse: vi.fn(),
+    removeAssignment: vi.fn(),
     getStudent: vi.fn(),
     activateStudent: vi.fn(),
     inactivateStudent: vi.fn(),
@@ -44,6 +53,20 @@ const meta = (total: number, page: number, pageSize: number): PaginationMeta => 
   pageCount: Math.max(1, Math.ceil(total / pageSize)),
 });
 
+function offsetDate(daysFromToday: number): string {
+  const now = new Date();
+  const target = new Date(now.getFullYear(), now.getMonth(), now.getDate() + daysFromToday);
+  const year = target.getFullYear();
+  const month = String(target.getMonth() + 1).padStart(2, '0');
+  const day = String(target.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function formatExpectedDate(isoDate: string): string {
+  const [year, month, day] = isoDate.split('-');
+  return `${day}/${month}/${year}`;
+}
+
 function student(id: string, name: string, status: StudentListItem['status'], role: StudentListItem['role']): StudentListItem {
   return {
     id, name, phone: `0100000000${id.slice(1)}`, email: null, gender: 'MALE',
@@ -58,6 +81,31 @@ const ROSTER: StudentListItem[] = [
   student('u3', 'ليلى حسن', 'INACTIVE', 'STUDENT'),
   student('u4', 'عمر يوسف', 'ACTIVE', 'STUDENT'),
   student('u5', 'نور الدين علي', 'SUSPENDED', 'STUDENT'),
+];
+
+function courseItem(id: string, title: string, defaultDurationDays: number, status: CourseListItem['status'] = 'PUBLISHED'): CourseListItem {
+  return {
+    id,
+    title,
+    description: null,
+    thumbnailUrl: null,
+    videoUrl: null,
+    videoDuration: 900,
+    defaultDurationDays,
+    status,
+    assignmentCount: 1,
+    createdAt: '2026-09-01T08:00:00.000Z',
+    updatedAt: '2026-09-01T08:00:00.000Z',
+  };
+}
+
+const ALL_COURSES: CourseListItem[] = [
+  courseItem('c1', 'أساسيات الصيدلة السريرية', 3),
+  courseItem('c2', 'التعامل مع العملاء وذويهم', 4),
+  courseItem('c3', 'سلامة الدواء وتخزينه', 5),
+  courseItem('c4', 'مقدمة في علم الأدوية', 7),
+  courseItem('c5', 'مهارات التواصل الفعّال', 6),
+  courseItem('c6', 'إدارة المخزون الدوائي', 10, 'DRAFT'),
 ];
 
 function assignment(id: string, userId: string, courseId: string, title: string, status: AssignmentStatus, rate: number | null, extra: Partial<AdminAssignment> = {}): AdminAssignment {
@@ -79,25 +127,51 @@ function assignment(id: string, userId: string, courseId: string, title: string,
   };
 }
 
-const ASSIGNMENTS: Record<string, AdminAssignment[]> = {
-  u1: [
-    assignment('a1', 'u1', 'c1', 'أساسيات الصيدلة السريرية', 'COMPLETED', 91.5),
-    assignment('a2', 'u1', 'c2', 'التعامل مع العملاء وذويهم', 'COMPLETED', 78.25, { hidden: true }),
-    assignment('a3', 'u1', 'c3', 'سلامة الدواء وتخزينه', 'IN_PROGRESS', null),
-    assignment('a4', 'u1', 'c4', 'مقدمة في علم الأدوية', 'NOT_STARTED', null),
-  ],
-  u2: [
-    assignment('a5', 'u2', 'c1', 'أساسيات الصيدلة السريرية', 'COMPLETED', 64),
-    assignment('a6', 'u2', 'c3', 'سلامة الدواء وتخزينه', 'IN_PROGRESS', null),
-  ],
-  u3: [],
-  u4: Array.from({ length: 130 }, (_, i) => {
-    const status: AssignmentStatus = (['COMPLETED', 'IN_PROGRESS', 'NOT_STARTED'] as const)[i % 3];
-    return assignment(`m${i}`, 'u4', `mc${i}`, `كورس التدريب رقم ${i + 1}`, status, status === 'COMPLETED' ? 50 + (i % 50) + 0.5 : null);
-  }),
-  u5: [assignment('a7', 'u5', 'c2', 'التعامل مع العملاء وذويهم', 'COMPLETED', 100)],
-};
+const DUE_PAST = offsetDate(-3);
+const DUE_SOON_2 = offsetDate(2);
+const DUE_ON_TRACK_3 = offsetDate(3);
+const DUE_LATE_COMPLETED = '2026-11-20';
 
+function buildAssignments(): Record<string, AdminAssignment[]> {
+  return {
+    u1: [
+      assignment('a1', 'u1', 'c1', 'أساسيات الصيدلة السريرية', 'COMPLETED', 91.5, {
+        dueDate: '2026-11-18',
+        completedLate: false,
+      }),
+      assignment('a2', 'u1', 'c2', 'التعامل مع العملاء وذويهم', 'COMPLETED', 78.25, {
+        dueDate: DUE_LATE_COMPLETED,
+        completedLate: true,
+        hidden: true,
+      }),
+      assignment('a3', 'u1', 'c3', 'سلامة الدواء وتخزينه', 'IN_PROGRESS', null, {
+        dueDate: DUE_SOON_2,
+        overdue: false,
+      }),
+      assignment('a4', 'u1', 'c4', 'مقدمة في علم الأدوية', 'NOT_STARTED', null, {
+        dueDate: DUE_ON_TRACK_3,
+        overdue: false,
+      }),
+    ],
+    u2: [
+      assignment('a5', 'u2', 'c1', 'أساسيات الصيدلة السريرية', 'COMPLETED', 64, {
+        dueDate: '2026-11-15',
+      }),
+      assignment('a6', 'u2', 'c3', 'سلامة الدواء وتخزينه', 'IN_PROGRESS', null, {
+        dueDate: DUE_PAST,
+        overdue: true,
+      }),
+    ],
+    u3: [],
+    u4: Array.from({ length: 130 }, (_, i) => {
+      const status: AssignmentStatus = (['COMPLETED', 'IN_PROGRESS', 'NOT_STARTED'] as const)[i % 3];
+      return assignment(`m${i}`, 'u4', `mc${i}`, `كورس التدريب رقم ${i + 1}`, status, status === 'COMPLETED' ? 50 + (i % 50) + 0.5 : null);
+    }),
+    u5: [assignment('a7', 'u5', 'c2', 'التعامل مع العملاء وذويهم', 'COMPLETED', 100)],
+  };
+}
+
+let assignmentsStore: Record<string, AdminAssignment[]> = buildAssignments();
 let u5FailedOnce = false;
 
 function renderPage() {
@@ -127,6 +201,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   authMock.role = 'ADMIN';
   u5FailedOnce = false;
+  assignmentsStore = buildAssignments();
   Object.defineProperty(window, 'innerWidth', { value: 1440, configurable: true, writable: true });
   Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true, writable: true });
   Object.defineProperty(document.documentElement, 'clientWidth', { value: 1440, configurable: true });
@@ -145,10 +220,55 @@ beforeEach(() => {
       u5FailedOnce = true;
       throw new Error('خطأ مؤقت في الخادم — حاول مرة أخرى.');
     }
-    const all = ASSIGNMENTS[userId] ?? [];
+    const all = assignmentsStore[userId] ?? [];
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     return { assignments: all.slice((page - 1) * pageSize, page * pageSize), meta: meta(all.length, page, pageSize) };
+  });
+  vi.mocked(api.listCourses).mockImplementation(async (query = {}) => {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    return {
+      courses: ALL_COURSES.slice((page - 1) * pageSize, page * pageSize),
+      meta: meta(ALL_COURSES.length, page, pageSize),
+    };
+  });
+  vi.mocked(api.removeAssignment).mockImplementation(async (id) => {
+    for (const userId of Object.keys(assignmentsStore)) {
+      assignmentsStore[userId] = assignmentsStore[userId].filter((a) => a.id !== id);
+    }
+    return {
+      removed: {
+        assignmentId: id,
+        userId: 'u1',
+        userName: 'سارة أحمد',
+        courseId: 'c1',
+        courseTitle: 'أساسيات الصيدلة السريرية',
+        status: 'COMPLETED',
+        submissions: 0,
+        questionAnswers: 0,
+        performanceLogs: 0,
+      },
+    };
+  });
+  vi.mocked(api.assignCourse).mockImplementation(async (userId, courseId, _skipping, durationDays) => {
+    const course = ALL_COURSES.find((c) => c.id === courseId)!;
+    const days = durationDays ?? course.defaultDurationDays;
+    const created = assignment(
+      `new-${courseId}`,
+      userId,
+      courseId,
+      course.title,
+      'NOT_STARTED',
+      null,
+      {
+        durationDays: days,
+        startDate: offsetDate(0),
+        dueDate: offsetDate(days - 1),
+      },
+    );
+    assignmentsStore[userId] = [...(assignmentsStore[userId] ?? []), created];
+    return { assignment: created };
   });
   vi.mocked(api.listAccountRequests).mockResolvedValue({ requests: [], meta: meta(0, 1, 10) });
   vi.mocked(api.accountRequestCount).mockResolvedValue({ meta: meta(0, 1, 1) });
@@ -189,8 +309,8 @@ describe('users directory courses button', () => {
   });
 });
 
-describe('user courses panel content', () => {
-  it('opens with the learner name, status summary, scores and hidden tag', async () => {
+describe('user courses panel content and deadlines', () => {
+  it('opens with the learner name, status summary, numerical deadlines, scores and hidden tag', async () => {
     renderPage();
     await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
     const panel = await openPanel(0);
@@ -199,7 +319,7 @@ describe('user courses panel content', () => {
     expect(panel.querySelector('.ucp-name')?.textContent).toBe('سارة أحمد');
     expect(panel.querySelector('.ucp-count')?.textContent).toBe('4');
     expect([...panel.querySelectorAll('.ucp-summary-item')].map((el) => el.textContent?.trim()))
-      .toEqual(['2 مكتملة', '1 قيد التنفيذ', '1 لم تبدأ']);
+      .toEqual(['4 الكل', '2 مكتملة', '1 قيد التنفيذ', '1 لم تبدأ']);
 
     const rows = panelRows();
     expect(rows).toHaveLength(4);
@@ -212,6 +332,16 @@ describe('user courses panel content', () => {
     expect(rows.map((row) => row.querySelector('.sp-status')?.textContent)).toEqual([
       'مكتملة', 'مكتملة', 'قيد التنفيذ', 'لم تبدأ',
     ]);
+
+    // Numerical deadlines DD/MM/YYYY rendered beside each status
+    expect(rows[0].querySelector('.ucp-deadline')?.textContent).toContain('18/11/2026');
+    expect(rows[1].querySelector('.ucp-deadline')?.textContent).toContain('20/11/2026');
+    expect(rows[1].querySelector('.ucp-deadline-tag')?.textContent).toBe('أُنجز متأخرًا');
+    expect(rows[2].querySelector('.ucp-deadline')?.textContent).toContain(formatExpectedDate(DUE_SOON_2));
+    expect(rows[2].querySelector('.ucp-deadline-tag')?.textContent).toBe('خلال يومين');
+    expect(rows[3].querySelector('.ucp-deadline')?.textContent).toContain(formatExpectedDate(DUE_ON_TRACK_3));
+    expect(rows[3].querySelector('.ucp-deadline-tag')).toBeNull();
+
     expect(rows[0].querySelector('.sp-performance-badge')?.textContent).toBe('91.5%');
     expect(rows[1].querySelector('.sp-performance-badge')?.textContent).toBe(`${(78.25).toFixed(1)}%`);
     expect(rows[2].querySelector('.sp-performance-pending')?.textContent).toBe('—');
@@ -221,6 +351,67 @@ describe('user courses panel content', () => {
 
     expect(api.listAssignments).toHaveBeenCalledWith({ userId: 'u1', page: 1, pageSize: 100 });
     expect(rowButton(0).getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('filters courses by progress state, deadline bucket (> 2 days rule), and date range', async () => {
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    const panel = await openPanel(0);
+
+    // State filter: COMPLETED
+    fireEvent.click(panel.querySelector('.ucp-summary-completed')!);
+    expect(panelRows().map((r) => r.querySelector('.ucp-course-title')?.textContent)).toEqual([
+      'أساسيات الصيدلة السريرية',
+      'التعامل مع العملاء وذويهم',
+    ]);
+
+    // Combine with deadline filter: COMPLETED_LATE
+    fireEvent.click(screen.getByRole('button', { name: /أُنجز متأخرًا/ }));
+    expect(panelRows().map((r) => r.querySelector('.ucp-course-title')?.textContent)).toEqual([
+      'التعامل مع العملاء وذويهم',
+    ]);
+
+    // Reset filters
+    fireEvent.click(panel.querySelector('.ucp-clear-btn')!);
+    expect(panelRows()).toHaveLength(4);
+
+    // Deadline filter: Open & <= 2 days left ("قريب")
+    fireEvent.click(screen.getByRole('button', { name: /قريب/ }));
+    expect(panelRows().map((r) => r.querySelector('.ucp-course-title')?.textContent)).toEqual([
+      'سلامة الدواء وتخزينه',
+    ]);
+
+    // Deadline filter: Open & > 2 days left ("في الموعد")
+    fireEvent.click(screen.getByRole('button', { name: /في الموعد/ }));
+    expect(panelRows().map((r) => r.querySelector('.ucp-course-title')?.textContent)).toEqual([
+      'مقدمة في علم الأدوية',
+    ]);
+
+    // Combine with incompatible state -> empty filtered state with clear button
+    fireEvent.click(panel.querySelector('.ucp-summary-completed')!);
+    expect(panelRows()).toHaveLength(0);
+    expect(panel.querySelector('.ucp-state-filtered strong')?.textContent).toBe('لا توجد كورسات تطابق التصفية');
+    fireEvent.click(panel.querySelector('.ucp-state-filtered .clear-filters-button')!);
+    expect(panelRows()).toHaveLength(4);
+
+    // Date range filter
+    fireEvent.change(screen.getByLabelText('الموعد من تاريخ'), { target: { value: '2026-11-19' } });
+    fireEvent.change(screen.getByLabelText('الموعد إلى تاريخ'), { target: { value: '2026-11-21' } });
+    expect(panelRows().map((r) => r.querySelector('.ucp-course-title')?.textContent)).toEqual([
+      'التعامل مع العملاء وذويهم',
+    ]);
+  });
+
+  it('marks overdue courses and filters them under متأخر', async () => {
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    await openPanel(1);
+
+    const overdueButton = screen.getByRole('button', { name: /^متأخر/ });
+    fireEvent.click(overdueButton);
+    expect(panelRows()).toHaveLength(1);
+    expect(panelRows()[0].querySelector('.ucp-course-title')?.textContent).toBe('سلامة الدواء وتخزينه');
+    expect(panelRows()[0].querySelector('.ucp-deadline-tag')?.textContent).toBe('متأخر');
   });
 
   it('fetches every page when the learner has more than 100 courses', async () => {
@@ -255,6 +446,77 @@ describe('user courses panel content', () => {
     fireEvent.click(screen.getByText('إعادة المحاولة'));
     await waitFor(() => expect(panelRows()).toHaveLength(1));
     expect(panelRows()[0].querySelector('.sp-performance-badge')?.textContent).toBe('100.0%');
+  });
+});
+
+describe('user courses panel delete and assign actions', () => {
+  it('deletes an assigned course via the existing removeAssignment endpoint after confirmation', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true);
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    await openPanel(0);
+
+    const deleteBtn = screen.getByLabelText('حذف كورس أساسيات الصيدلة السريرية');
+    // First click cancelled
+    fireEvent.click(deleteBtn);
+    expect(api.removeAssignment).not.toHaveBeenCalled();
+    expect(panelRows()).toHaveLength(4);
+
+    // Second click confirmed
+    fireEvent.click(deleteBtn);
+    await waitFor(() => expect(panelRows()).toHaveLength(3));
+    expect(api.removeAssignment).toHaveBeenCalledWith('a1');
+    confirmSpy.mockRestore();
+  });
+
+  it('extends the panel to show unassigned courses with a days wheel and assigns with chosen durationDays', async () => {
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    const panel = await openPanel(0);
+
+    // Open assign pane
+    fireEvent.click(screen.getByRole('button', { name: 'تعيين كورسات' }));
+    expect(panel.classList.contains('ucp-panel-expanded')).toBe(true);
+
+    // u1 already has c1..c4, so only c5 & c6 should appear
+    await waitFor(() => expect(document.querySelectorAll('.ucp-assign-row')).toHaveLength(2));
+    const unassignedTitles = [...document.querySelectorAll('.ucp-assign-row .ucp-course-title')].map(
+      (el) => el.textContent,
+    );
+    expect(unassignedTitles).toEqual(['مهارات التواصل الفعّال', 'إدارة المخزون الدوائي']);
+
+    // Adjust days wheel for c5 (default 6 -> wheel down to 7 -> click next to 8)
+    const input = screen.getByLabelText('المدة الافتراضية بالأيام لكورس مهارات التواصل الفعّال') as HTMLInputElement;
+    expect(input.value).toBe('6');
+    fireEvent.wheel(input.closest('.ucp-wheel')!, { deltaY: 100 });
+    expect(input.value).toBe('7');
+    fireEvent.click(screen.getByLabelText('زيادة مدة مهارات التواصل الفعّال إلى 8 يوم'));
+    expect(input.value).toBe('8');
+
+    // Assign c5 with 8 days
+    fireEvent.click(screen.getByLabelText('تعيين كورس مهارات التواصل الفعّال'));
+    await waitFor(() => expect(panelRows()).toHaveLength(5));
+    expect(api.assignCourse).toHaveBeenCalledWith('u1', 'c5', undefined, 8);
+
+    // c5 leaves the unassigned list
+    await waitFor(() => expect(document.querySelectorAll('.ucp-assign-row')).toHaveLength(1));
+  });
+
+  it('shows server error inline when assigning fails (e.g. inactive learner policy)', async () => {
+    vi.mocked(api.assignCourse).mockRejectedValueOnce(new Error('المستخدم غير نشط ولا يمكن تعيين كورسات له.'));
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    await openPanel(2); // u3 is INACTIVE
+
+    fireEvent.click(screen.getByRole('button', { name: 'تعيين كورسات' }));
+    await waitFor(() => expect(document.querySelectorAll('.ucp-assign-row')).toHaveLength(ALL_COURSES.length));
+
+    fireEvent.click(screen.getByLabelText('تعيين كورس أساسيات الصيدلة السريرية'));
+    await waitFor(() => {
+      expect(document.querySelector('.ucp-assign-pane .ucp-inline-error')?.textContent).toContain(
+        'المستخدم غير نشط ولا يمكن تعيين كورسات له.',
+      );
+    });
   });
 });
 

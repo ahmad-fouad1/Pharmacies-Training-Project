@@ -1356,6 +1356,7 @@ export default function UsersPage() {
           userName={coursesTarget.name}
           anchorEl={coursesTarget.anchor}
           onClose={closeCourses}
+          onNotify={show}
         />
       )}
 
