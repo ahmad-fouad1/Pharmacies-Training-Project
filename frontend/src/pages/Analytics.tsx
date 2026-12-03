@@ -14,12 +14,9 @@ const MAX_SCORE = 10000;
 const THRESHOLDS = [40, 50, 60, 70];
 const DEFAULT_THRESHOLD = 50;
 const ALL_BRANCHES = '';
-const ALL_COURSES = '';
 const AVATAR_TONES = ['avatar-peach', 'avatar-sage', 'avatar-rose'];
 
 type AttentionKindFilter = 'ALL' | AttentionKind;
-type AttentionSort = 'date_asc' | 'date_desc' | 'student' | 'course';
-type LowSort = 'rate_asc' | 'rate_desc' | 'date_desc' | 'student';
 
 const DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -105,10 +102,8 @@ export default function Analytics() {
   const [attKind, setAttKind] = useState<AttentionKindFilter>('ALL');
   const [attThisMonth, setAttThisMonth] = useState(false);
   const [attSearch, setAttSearch] = useState('');
-  const [attCourse, setAttCourse] = useState(ALL_COURSES);
   const [attFrom, setAttFrom] = useState('');
   const [attTo, setAttTo] = useState('');
-  const [attSort, setAttSort] = useState<AttentionSort>('date_asc');
   const [attGrouped, setAttGrouped] = useState(false);
   const [attOpenGroups, setAttOpenGroups] = useState<Record<string, boolean>>({});
 
@@ -116,8 +111,6 @@ export default function Analytics() {
   const [lowThisMonth, setLowThisMonth] = useState(false);
   const [lowReviewableOnly, setLowReviewableOnly] = useState(false);
   const [lowSearch, setLowSearch] = useState('');
-  const [lowCourse, setLowCourse] = useState(ALL_COURSES);
-  const [lowSort, setLowSort] = useState<LowSort>('rate_asc');
   const [lowGrouped, setLowGrouped] = useState(false);
   const [lowOpenGroups, setLowOpenGroups] = useState<Record<string, boolean>>({});
 
@@ -204,16 +197,6 @@ export default function Analytics() {
   }, [leaderboard, boardSearch]);
 
   /* Attention ("متأخر أو تجاوز الموعد") derived data ---------------------- */
-  const attCourseOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const row of lateOrOverdue) {
-      map.set(row.courseId, row.courseTitle);
-    }
-    return [...map.entries()]
-      .map(([id, title]) => ({ id, title }))
-      .sort((a, b) => a.title.localeCompare(b.title));
-  }, [lateOrOverdue]);
-
   const attCounts = useMemo(() => {
     let overdue = 0;
     let late = 0;
@@ -230,7 +213,6 @@ export default function Analytics() {
     attKind !== 'ALL' ||
     attThisMonth ||
     attSearch.trim() !== '' ||
-    attCourse !== ALL_COURSES ||
     attFrom !== '' ||
     attTo !== '';
 
@@ -238,18 +220,16 @@ export default function Analytics() {
     setAttKind('ALL');
     setAttThisMonth(false);
     setAttSearch('');
-    setAttCourse(ALL_COURSES);
     setAttFrom('');
     setAttTo('');
   };
 
   const filteredAttention = useMemo(() => {
     const query = attSearch.trim().toLowerCase();
-    const list = lateOrOverdue.filter((entry) => {
+    return lateOrOverdue.filter((entry) => {
       if (attKind !== 'ALL' && entry.kind !== attKind) return false;
       const dateKey = attentionDateKey(entry);
       if (attThisMonth && !isInCurrentMonth(dateKey)) return false;
-      if (attCourse && entry.courseId !== attCourse) return false;
       if (attFrom && (!dateKey || dateKey < attFrom)) return false;
       if (attTo && (!dateKey || dateKey > attTo)) return false;
       if (query) {
@@ -262,20 +242,7 @@ export default function Analytics() {
       }
       return true;
     });
-
-    return [...list].sort((a, b) => {
-      if (attSort === 'date_asc') {
-        return attentionDateKey(a).localeCompare(attentionDateKey(b)) || a.name.localeCompare(b.name);
-      }
-      if (attSort === 'date_desc') {
-        return attentionDateKey(b).localeCompare(attentionDateKey(a)) || a.name.localeCompare(b.name);
-      }
-      if (attSort === 'student') {
-        return a.name.localeCompare(b.name) || attentionDateKey(a).localeCompare(attentionDateKey(b));
-      }
-      return a.courseTitle.localeCompare(b.courseTitle) || a.name.localeCompare(b.name);
-    });
-  }, [lateOrOverdue, attKind, attThisMonth, attCourse, attFrom, attTo, attSearch, attSort]);
+  }, [lateOrOverdue, attKind, attThisMonth, attFrom, attTo, attSearch]);
 
   const attentionGroups = useMemo<AttentionGroup[]>(() => {
     const map = new Map<string, AttentionGroup>();
@@ -316,16 +283,6 @@ export default function Analytics() {
   };
 
   /* Low performers ("أقل من الحد المحدّد") derived data ------------------- */
-  const lowCourseOptions = useMemo(() => {
-    const map = new Map<string, string>();
-    for (const row of lowPerformers) {
-      map.set(row.courseId, row.courseTitle);
-    }
-    return [...map.entries()]
-      .map(([id, title]) => ({ id, title }))
-      .sort((a, b) => a.title.localeCompare(b.title));
-  }, [lowPerformers]);
-
   const lowCounts = useMemo(() => {
     let thisMonth = 0;
     let reviewable = 0;
@@ -336,22 +293,19 @@ export default function Analytics() {
     return { all: lowPerformers.length, thisMonth, reviewable };
   }, [lowPerformers]);
 
-  const hasLowFilters =
-    lowThisMonth || lowReviewableOnly || lowSearch.trim() !== '' || lowCourse !== ALL_COURSES;
+  const hasLowFilters = lowThisMonth || lowReviewableOnly || lowSearch.trim() !== '';
 
   const clearLowFilters = () => {
     setLowThisMonth(false);
     setLowReviewableOnly(false);
     setLowSearch('');
-    setLowCourse(ALL_COURSES);
   };
 
   const filteredLow = useMemo(() => {
     const query = lowSearch.trim().toLowerCase();
-    const list = lowPerformers.filter((entry) => {
+    return lowPerformers.filter((entry) => {
       if (lowThisMonth && !isInCurrentMonth(lowDateKey(entry))) return false;
       if (lowReviewableOnly && !entry.submissionId) return false;
-      if (lowCourse && entry.courseId !== lowCourse) return false;
       if (query) {
         const match =
           entry.name.toLowerCase().includes(query) ||
@@ -361,14 +315,7 @@ export default function Analytics() {
       }
       return true;
     });
-
-    return [...list].sort((a, b) => {
-      if (lowSort === 'rate_asc') return a.performanceRate - b.performanceRate || a.name.localeCompare(b.name);
-      if (lowSort === 'rate_desc') return b.performanceRate - a.performanceRate || a.name.localeCompare(b.name);
-      if (lowSort === 'date_desc') return lowDateKey(b).localeCompare(lowDateKey(a)) || a.performanceRate - b.performanceRate;
-      return a.name.localeCompare(b.name) || a.performanceRate - b.performanceRate;
-    });
-  }, [lowPerformers, lowThisMonth, lowReviewableOnly, lowCourse, lowSearch, lowSort]);
+  }, [lowPerformers, lowThisMonth, lowReviewableOnly, lowSearch]);
 
   const lowGroups = useMemo<LowGroup[]>(() => {
     const map = new Map<string, LowGroup>();
@@ -474,11 +421,7 @@ export default function Analytics() {
             <span>الفرع</span>
             <select
               value={branchId}
-              onChange={(event) => {
-                setBranchId(event.target.value);
-                setAttCourse(ALL_COURSES);
-                setLowCourse(ALL_COURSES);
-              }}
+              onChange={(event) => setBranchId(event.target.value)}
             >
               <option value={ALL_BRANCHES}>كل الفروع</option>
               {branchOptions.map((branch) => (
@@ -770,22 +713,6 @@ export default function Analytics() {
                 />
               </label>
 
-              <label className="an-select-field">
-                <span>الكورس</span>
-                <select
-                  aria-label="تصفية المتأخرين حسب الكورس"
-                  value={attCourse}
-                  onChange={(event) => setAttCourse(event.target.value)}
-                >
-                  <option value={ALL_COURSES}>كل الكورسات</option>
-                  {attCourseOptions.map((course) => (
-                    <option key={course.id} value={course.id} dir="auto">
-                      {course.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
               <label className="an-date-field">
                 <span>من</span>
                 <input
@@ -803,20 +730,6 @@ export default function Analytics() {
                   value={attTo}
                   onChange={(event) => setAttTo(event.target.value)}
                 />
-              </label>
-
-              <label className="an-select-field">
-                <span>ترتيب</span>
-                <select
-                  aria-label="ترتيب قائمة المتابعة"
-                  value={attSort}
-                  onChange={(event) => setAttSort(event.target.value as AttentionSort)}
-                >
-                  <option value="date_asc">الأقدم موعدًا</option>
-                  <option value="date_desc">الأحدث موعدًا</option>
-                  <option value="student">اسم المتدرّب</option>
-                  <option value="course">اسم الكورس</option>
-                </select>
               </label>
 
               {hasAttFilters && (
@@ -1057,36 +970,6 @@ export default function Analytics() {
                   value={lowSearch}
                   onChange={(event) => setLowSearch(event.target.value)}
                 />
-              </label>
-
-              <label className="an-select-field">
-                <span>الكورس</span>
-                <select
-                  aria-label="تصفية الدرجات المنخفضة حسب الكورس"
-                  value={lowCourse}
-                  onChange={(event) => setLowCourse(event.target.value)}
-                >
-                  <option value={ALL_COURSES}>كل الكورسات</option>
-                  {lowCourseOptions.map((course) => (
-                    <option key={course.id} value={course.id} dir="auto">
-                      {course.title}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="an-select-field">
-                <span>ترتيب</span>
-                <select
-                  aria-label="ترتيب قائمة الدرجات المنخفضة"
-                  value={lowSort}
-                  onChange={(event) => setLowSort(event.target.value as LowSort)}
-                >
-                  <option value="rate_asc">الأقل نسبة أولًا</option>
-                  <option value="rate_desc">الأعلى نسبة أولًا</option>
-                  <option value="date_desc">الأحدث إكمالًا</option>
-                  <option value="student">اسم المتدرّب</option>
-                </select>
               </label>
 
               {hasLowFilters && (

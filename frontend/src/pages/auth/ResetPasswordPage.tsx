@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
 import { api } from '../../services/api/client';
-import logo from '../../assets/pharmacy-logo.png';
+import logo from '../../assets/pharmacy-logo.jpeg';
 
 export default function ResetPasswordPage() {
   const navigate = useNavigate();

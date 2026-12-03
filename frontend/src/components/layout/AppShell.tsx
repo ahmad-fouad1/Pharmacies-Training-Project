@@ -5,7 +5,7 @@ import { api } from '../../services/api/client';
 import { DATA_CHANGED_EVENT } from '../../lib/events';
 import { useAuth } from '../../contexts/AuthContext';
 import { Icon } from '../ui/Icons';
-import logo from '../../assets/pharmacy-logo.png';
+import logo from '../../assets/pharmacy-logo.jpeg';
 
 interface NavItem {
   to: string;

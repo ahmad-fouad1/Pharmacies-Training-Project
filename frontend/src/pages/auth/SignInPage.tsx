@@ -3,7 +3,7 @@ import { Link, Navigate, useNavigate } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
 import { useAuth } from '../../contexts/AuthContext';
-import logo from '../../assets/pharmacy-logo.png';
+import logo from '../../assets/pharmacy-logo.jpeg';
 
 export default function SignInPage() {
   const { user, loading, login } = useAuth();

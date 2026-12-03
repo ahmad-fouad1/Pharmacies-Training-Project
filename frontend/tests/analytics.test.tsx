@@ -193,11 +193,15 @@ describe('Analytics page Option A UX', () => {
     expect(lowSection.textContent).toContain(expectedDdMmYyyy(PREV_MONTH_DAY_15));
   });
 
-  it('filters "متأخر أو تجاوز الموعد" by this month, kind, search, and course', async () => {
+  it('filters "متأخر أو تجاوز الموعد" by this month, kind, and search (without course/sort dropdowns)', async () => {
     renderAnalytics();
     await waitFor(() => expect(document.querySelectorAll('.an-alert-row')).toHaveLength(4));
 
     const attentionSection = screen.getByRole('region', { name: 'متأخر أو تجاوز الموعد' });
+    const lowSection = screen.getByRole('region', { name: 'أقل من الحد المحدّد' });
+
+    expect(attentionSection.querySelectorAll('select')).toHaveLength(0);
+    expect(lowSection.querySelectorAll('select')).toHaveLength(0);
 
     // This month filter -> only att1 (due THIS_MONTH_DAY_2) and att4 (completed THIS_MONTH_DAY_3)
     fireEvent.click(within(attentionSection).getByRole('button', { name: /هذا الشهر/ }));
@@ -212,13 +216,13 @@ describe('Analytics page Option A UX', () => {
     fireEvent.click(within(attentionSection).getByRole('button', { name: 'مسح الفلاتر' }));
     expect(attentionSection.querySelectorAll('.an-alert-row')).toHaveLength(4);
 
-    // Course filter -> c1 has 2 rows (att1 & att3)
-    fireEvent.change(within(attentionSection).getByLabelText('تصفية المتأخرين حسب الكورس'), {
-      target: { value: 'c1' },
+    // Search by course title -> matches 2 rows for سلامة الدواء
+    fireEvent.change(within(attentionSection).getByLabelText('بحث في قائمة متأخر أو تجاوز الموعد'), {
+      target: { value: 'سلامة الدواء' },
     });
     expect(attentionSection.querySelectorAll('.an-alert-row')).toHaveLength(2);
 
-    // Search -> narrows to خالد محمود
+    // Search by student name -> narrows to خالد محمود
     fireEvent.change(within(attentionSection).getByLabelText('بحث في قائمة متأخر أو تجاوز الموعد'), {
       target: { value: 'خالد' },
     });

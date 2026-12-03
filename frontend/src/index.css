@@ -2097,9 +2097,9 @@ dialog.tq-dialog::backdrop { background: rgba(45,41,38,.7); pointer-events: auto
 .an-search .icon { width: 14px; height: 14px; flex: 0 0 auto; }
 .an-search input { width: 100%; border: none; background: transparent; color: var(--charcoal); font: 600 11.5px var(--font-body); outline: none; }
 
-.an-select-field, .an-date-field { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; border: 1px solid #E5E8E3; border-radius: 10px; background: var(--white); color: #7A817E; font-size: 10px; font-weight: 800; }
-.an-select-field select, .an-date-field input { border: none; background: transparent; color: var(--charcoal); font: 700 11px var(--font-body); outline: none; cursor: pointer; max-width: 190px; }
-.an-select-field:focus-within, .an-date-field:focus-within { border-color: #E9A174; }
+.an-date-field { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 10px; border: 1px solid #E5E8E3; border-radius: 10px; background: var(--white); color: #7A817E; font-size: 10px; font-weight: 800; }
+.an-date-field input { border: none; background: transparent; color: var(--charcoal); font: 700 11px var(--font-body); outline: none; cursor: pointer; max-width: 190px; }
+.an-date-field:focus-within { border-color: #E9A174; }
 .an-clear-btn { min-height: 34px; padding: 0 12px; border: 1px solid #E5DDD5; border-radius: 10px; background: var(--white); color: #78584B; font: 800 10.5px var(--font-heading); cursor: pointer; white-space: nowrap; transition: background .14s ease, color .14s ease, border-color .14s ease; }
 .an-clear-btn:hover { background: var(--orange-tint); border-color: #FFD8BF; color: var(--orange-hover); }
 
@@ -2194,8 +2194,8 @@ dialog.tq-dialog::backdrop { background: rgba(45,41,38,.7); pointer-events: auto
   .an-controls { flex-direction: column; align-items: stretch; }
   .an-branch-filter select { flex: 1; min-width: 0; }
   .an-toolbar-end { margin-inline-start: 0; }
-  .an-select-field, .an-date-field { flex: 1 1 140px; }
-  .an-select-field select, .an-date-field input { max-width: none; width: 100%; }
+  .an-date-field { flex: 1 1 140px; }
+  .an-date-field input { max-width: none; width: 100%; }
 
   .an-board-row { grid-template-columns: 38px minmax(0, 1fr) auto; }
   .an-board-row > :nth-child(3),

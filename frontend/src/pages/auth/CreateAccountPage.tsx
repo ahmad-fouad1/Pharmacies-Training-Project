@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
 import { api } from '../../services/api/client';
-import logo from '../../assets/pharmacy-logo.png';
+import logo from '../../assets/pharmacy-logo.jpeg';
 import type { Gender, ReferenceItem } from '../../types';
 
 export default function CreateAccountPage() {
