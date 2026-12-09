@@ -8,7 +8,11 @@ import {
   toDateOnly,
   todayUtc,
 } from "../../lib/dates";
-import { sendPushNotification } from "../notifications/notifications.service";
+import {
+  sendContactWebhook,
+  sendPushNotification,
+  toStudentNumber,
+} from "../notifications/notifications.service";
 import { newId } from "../../lib/ids";
 import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
@@ -124,6 +128,15 @@ function assignmentNotFound() {
     "ASSIGNMENT_NOT_FOUND",
     "The requested assignment was not found.",
   );
+}
+
+function courseAssignmentMessage(name: string, courseTitle: string, dueDate: string): string {
+  return [
+    `أهلًا ${name} 👋`,
+    `تم إضافة كورس «${courseTitle}» لك 🎉`,
+    `آخر موعد للتسليم هو ${dueDate}.`,
+    "ابدأ في الوقت المناسب، وبالتوفيق في إنجازه 🌟",
+  ].join("\n");
 }
 
 type Schedule = { startDate: string; durationDays: number; dueDate: string };
@@ -470,7 +483,7 @@ async function loadOwnAssignment(userId: string, id: string) {
 export async function createAssignment(input: AssignmentCreateInput) {
   const user = await prisma.user.findUnique({
     where: { id: input.userId },
-    select: { id: true, name: true, role: true, status: true },
+    select: { id: true, name: true, phone: true, role: true, status: true },
   });
   if (!user) {
     throw new AppError(400, "USER_NOT_FOUND", `Unknown user id: ${input.userId}.`);
@@ -558,11 +571,30 @@ export async function createAssignment(input: AssignmentCreateInput) {
 
   // Send push notification for course assigned
   const dueDateStr = toDateOnly(assignment.due_date);
-  await sendPushNotification(
-    input.userId,
-    "كورس جديد اتضاف لك",
-    `تم إضافة كورس ${course.title} لك، وآخر موعد لتسليمه هو ${dueDateStr}.`,
-  );
+  const message = courseAssignmentMessage(user.name, course.title, dueDateStr);
+  try {
+    await sendPushNotification(
+      input.userId,
+      "كورس جديد في انتظارك 🎉",
+      message,
+    );
+  } catch (error) {
+    console.error(`Course-assignment push notification failed for user ${input.userId}:`, error);
+  }
+
+  try {
+    await sendContactWebhook({
+      type: "COURSE_ASSIGNED",
+      studentNumber: toStudentNumber(user.phone),
+      message,
+      assignmentId: assignment.id,
+      courseId: course.id,
+      courseTitle: course.title,
+      dueDate: dueDateStr,
+    });
+  } catch (error) {
+    console.error(`Course-assignment contact webhook failed for user ${input.userId}:`, error);
+  }
 
   return toAdminDto(assignment);
 }
@@ -637,7 +669,7 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
         : {}),
     },
     orderBy: { name: "asc" },
-    select: { id: true, name: true },
+    select: { id: true, name: true, phone: true },
   });
 
   type Outcome =
@@ -738,11 +770,29 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
 
     // Send push notification for course assigned (only for ASSIGNED or REVIVED)
     if (outcome.outcome === "ASSIGNED" || outcome.outcome === "REVIVED") {
-      await sendPushNotification(
-        student.id,
-        "كورس جديد اتضاف لك",
-        `تم إضافة كورس ${course.title} لك، وآخر موعد لتسليمه هو ${outcome.dueDate}.`,
-      );
+      const message = courseAssignmentMessage(student.name, course.title, outcome.dueDate);
+      try {
+        await sendPushNotification(
+          student.id,
+          "كورس جديد في انتظارك 🎉",
+          message,
+        );
+      } catch (error) {
+        console.error(`Course-assignment push notification failed for user ${student.id}:`, error);
+      }
+
+      try {
+        await sendContactWebhook({
+          type: "COURSE_ASSIGNED",
+          studentNumber: toStudentNumber(student.phone),
+          message,
+          courseId: course.id,
+          courseTitle: course.title,
+          dueDate: outcome.dueDate,
+        });
+      } catch (error) {
+        console.error(`Course-assignment contact webhook failed for user ${student.id}:`, error);
+      }
     }
   }
 

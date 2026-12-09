@@ -5,7 +5,7 @@ import { env } from "../../config/env";
 export type ContactWebhookPayload = {
   studentNumber: string;
   message: string;
-  type: "DEADLINE_REMINDER" | "LEARNING_PATH_ASSIGNED";
+  type: "DEADLINE_REMINDER" | "LEARNING_PATH_ASSIGNED" | "COURSE_ASSIGNED";
   [key: string]: unknown;
 };
 
