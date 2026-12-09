@@ -2,6 +2,13 @@ import webpush from "web-push";
 import { prisma } from "../../lib/prisma";
 import { env } from "../../config/env";
 
+export type ContactWebhookPayload = {
+  studentNumber: string;
+  message: string;
+  type: "DEADLINE_REMINDER" | "LEARNING_PATH_ASSIGNED";
+  [key: string]: unknown;
+};
+
 webpush.setVapidDetails(
   env.VAPID_SUBJECT,
   env.VAPID_PUBLIC_KEY,
@@ -10,6 +17,43 @@ webpush.setVapidDetails(
 
 export function getVapidPublicKey(): string {
   return env.VAPID_PUBLIC_KEY;
+}
+
+/** Convert the app's Egyptian local phone format (01XXXXXXXXX) to 20XXXXXXXXXX. */
+export function toStudentNumber(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.startsWith("20")) return digits;
+  if (digits.startsWith("0")) return `20${digits.slice(1)}`;
+  return digits;
+}
+
+/** Send a contact message to n8n. Returns false when the integration is not configured. */
+export async function sendContactWebhook(payload: ContactWebhookPayload): Promise<boolean> {
+  const url = env.N8N_CONTACT_WEBHOOK_URL;
+  if (!url) return false;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 10_000);
+
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: controller.signal,
+    });
+
+    if (!response.ok) {
+      const responseBody = await response.text().catch(() => "");
+      throw new Error(
+        `n8n contact webhook returned ${response.status}${responseBody ? `: ${responseBody.slice(0, 200)}` : ""}.`,
+      );
+    }
+
+    return true;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 export async function registerSubscription(

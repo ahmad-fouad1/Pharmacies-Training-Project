@@ -67,6 +67,13 @@ const schema = z.object({
     .string()
     .url(),
 
+  // n8n contact webhook used for learner reminders and learning-path messages.
+  // Optional locally so the backend can still run without the integration.
+  N8N_CONTACT_WEBHOOK_URL: z
+    .string()
+    .url()
+    .optional(),
+
   // Web Push (VAPID) configuration
   VAPID_PUBLIC_KEY: z
     .string()

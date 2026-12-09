@@ -6,7 +6,11 @@ import { buildMeta, toSkip } from "../../lib/pagination";
 import { prisma } from "../../lib/prisma";
 import { LEARNER_PRISMA_ROLES } from "../../lib/roles";
 import { AppError } from "../../middleware/error";
-import { sendPushNotification } from "../notifications/notifications.service";
+import {
+  sendContactWebhook,
+  sendPushNotification,
+  toStudentNumber,
+} from "../notifications/notifications.service";
 import type {
   AssignByInput,
   PathAutoAssignInput,
@@ -573,7 +577,7 @@ export async function assignPathToStudents(
   const uniqueUserIds = [...new Set(userIds)];
   const users = await prisma.user.findMany({
     where: { id: { in: uniqueUserIds } },
-    select: { id: true, name: true, role: true, status: true },
+    select: { id: true, name: true, phone: true, role: true, status: true },
   });
 
   const knownUserIds = new Set(users.map((u) => u.id));
@@ -817,13 +821,48 @@ export async function assignPathToStudents(
 
     // Courses the learner can now see: a fresh schedule or a course attached to
     // the path. Hidden rows stay hidden, so no notification for those.
-    for (const item of outcome.outcomes) {
-      if (item.outcome === "SCHEDULED" || item.outcome === "LINKED") {
+    const notifyCourses = outcome.outcomes.flatMap((item) =>
+      item.outcome === "SCHEDULED" || item.outcome === "LINKED"
+        ? [{ title: item.title, dueDate: item.dueDate }]
+        : [],
+    );
+
+    for (const item of notifyCourses) {
+      try {
         await sendPushNotification(
           userId,
-          "كورس جديد اتضاف لك",
-          `تم إضافة كورس ${item.title} لك، وآخر موعد لتسليمه هو ${item.dueDate}.`,
+          "مسار جديد في انتظارك 🎉",
+          `أهلًا ${user.name} 👋 تم إضافة كورس «${item.title}» لك ضمن مسار «${path.name}»، وآخر موعد لتسليمه هو ${item.dueDate}. بالتوفيق!`,
         );
+      } catch (error) {
+        console.error(`Learning-path push notification failed for user ${userId}:`, error);
+      }
+    }
+
+    if (notifyCourses.length > 0) {
+      const assignmentIntro =
+        outcome.status === "ASSIGNED"
+          ? `تم إضافة المسار التعليمي «${path.name}» إلى حسابك 🎉`
+          : `تم تحديث المسار التعليمي «${path.name}» وإضافة الكورسات الجديدة التالية 🎉`;
+      const message = [
+        `أهلًا ${user.name} 👋`,
+        assignmentIntro,
+        "الكورسات ومواعيد تسليمها:",
+        ...notifyCourses.map((course, index) => `${index + 1}. ${course.title} — ${course.dueDate}`),
+        "خذها خطوة بخطوة، وبالتوفيق في إنجاز المسار 💪",
+      ].join("\n");
+
+      try {
+        await sendContactWebhook({
+          type: "LEARNING_PATH_ASSIGNED",
+          studentNumber: toStudentNumber(user.phone),
+          message,
+          learningPathId: path.id,
+          learningPathName: path.name,
+          courses: notifyCourses,
+        });
+      } catch (error) {
+        console.error(`Learning-path contact webhook failed for user ${userId}:`, error);
       }
     }
 

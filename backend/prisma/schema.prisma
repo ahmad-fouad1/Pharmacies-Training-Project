@@ -221,6 +221,7 @@ model UserCourseAssignment {
   skipping                        SkippingPolicy   @default(NOT_ALLOWED)
   hidden                          Boolean          @default(false)
   due_soon_notified_at            DateTime?        @db.Timestamp(6)
+  due_soon_webhook_sent_at        DateTime?        @db.Timestamp(6)
   overdue_notified_at             DateTime?        @db.Timestamp(6)
 
   user   User   @relation(fields: [user_id], references: [id], onDelete: Cascade)

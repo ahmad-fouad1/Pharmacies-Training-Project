@@ -62,6 +62,7 @@ API base URL: `http://localhost:4000/api/v1`. The smoke check is
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `VAPID_SUBJECT` | Web push signing (browser notifications). Mint once with `npx web-push generate-vapid-keys --json --subject mailto:you@example.com` |
 | `SMTP_HOST` / `SMTP_PORT` / `SMTP_SECURE` / `SMTP_USER` / `SMTP_PASS` / `MAIL_FROM` | Outgoing email (password reset, admin notifications) |
 | `FRONTEND_BASE_URL` | Base URL used in email links |
+| `N8N_CONTACT_WEBHOOK_URL` | n8n contact webhook for friendly learner deadline and learning-path messages |
 
 ## Scripts
 

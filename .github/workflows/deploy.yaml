@@ -26,8 +26,14 @@ jobs:
             git fetch origin arabic/branch
             git reset --hard origin/arabic/branch
 
-            echo "Rebuilding and restarting containers..."
-            docker compose -f deploy/docker-compose.prod.yml up -d --build
+            echo "Starting PostgreSQL..."
+            docker compose -f deploy/docker-compose.prod.yml up -d --build postgres
+
+            echo "Applying database migrations..."
+            docker compose -f deploy/docker-compose.prod.yml --profile tools run --rm --build migrate
+
+            echo "Rebuilding and restarting application containers..."
+            docker compose -f deploy/docker-compose.prod.yml up -d --build api web
 
             echo "Deployment completed!"
 
