@@ -192,6 +192,80 @@ function DaysWheel({ courseTitle, value, disabled, onChange }: DaysWheelProps) {
   );
 }
 
+interface CourseDatePickerProps {
+  courseTitle: string;
+  value: string;
+  disabled?: boolean;
+  onChange: (next: string) => void;
+}
+
+/** Compact per-course future date picker button placed beside the duration wheel. */
+function CourseDatePicker({ courseTitle, value, disabled, onChange }: CourseDatePickerProps) {
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const openPicker = () => {
+    const el = inputRef.current;
+    if (!el || disabled) return;
+    if (typeof el.showPicker === 'function') {
+      try {
+        el.showPicker();
+        return;
+      } catch {
+        // Fallback for browsers or environments where showPicker is blocked.
+      }
+    }
+    el.focus();
+    el.click();
+  };
+
+  return (
+    <div className="ucp-date-picker">
+      <span className="ucp-wheel-label">تاريخ التعيين</span>
+      <div className="ucp-date-control">
+        <button
+          type="button"
+          className={`ucp-date-btn${value ? ' has-value' : ''}`}
+          disabled={disabled}
+          title={
+            value
+              ? `تاريخ التعيين: ${formatNumericalDate(value)}`
+              : 'اختر تاريخ تعيين مستقبلي (الافتراضي: اليوم)'
+          }
+          aria-label={`اختيار تاريخ التعيين لكورس ${courseTitle}`}
+          onClick={openPicker}
+        >
+          <Icon name="calendar" />
+          <span>{value ? <bdi dir="ltr">{formatNumericalDate(value)}</bdi> : 'اليوم'}</span>
+        </button>
+        {value && (
+          <button
+            type="button"
+            className="ucp-date-clear"
+            disabled={disabled}
+            aria-label={`إعادة تاريخ التعيين إلى اليوم لكورس ${courseTitle}`}
+            title="إعادة إلى تاريخ اليوم"
+            onClick={() => onChange('')}
+          >
+            ×
+          </button>
+        )}
+        <input
+          ref={inputRef}
+          className="ucp-date-native"
+          type="date"
+          dir="ltr"
+          tabIndex={-1}
+          min={tomorrowLocalDate()}
+          value={value}
+          disabled={disabled}
+          aria-label={`تاريخ التعيين لكورس ${courseTitle}`}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      </div>
+    </div>
+  );
+}
+
 interface UserCoursesPanelProps {
   userId: string;
   userName: string;
@@ -233,7 +307,7 @@ export default function UserCoursesPanel({
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [courseSearch, setCourseSearch] = useState('');
   const [durationByCourse, setDurationByCourse] = useState<Record<string, number>>({});
-  const [assignStartDate, setAssignStartDate] = useState('');
+  const [startDateByCourse, setStartDateByCourse] = useState<Record<string, string>>({});
   const [assigningCourseId, setAssigningCourseId] = useState('');
   const [assignError, setAssignError] = useState('');
 
@@ -399,7 +473,8 @@ export default function UserCoursesPanel({
 
   const handleAssign = async (course: CourseListItem) => {
     if (assigningCourseId) return;
-    if (assignStartDate && !isFutureDateOnly(assignStartDate)) {
+    const courseStartDate = startDateByCourse[course.id] ?? '';
+    if (courseStartDate && !isFutureDateOnly(courseStartDate)) {
       setAssignError('يجب اختيار تاريخ مستقبلي، أو ترك الحقل فارغًا لاستخدام تاريخ اليوم.');
       return;
     }
@@ -407,8 +482,8 @@ export default function UserCoursesPanel({
     setAssigningCourseId(course.id);
     setAssignError('');
     try {
-      const result = assignStartDate
-        ? await api.assignCourse(userId, course.id, undefined, durationDays, assignStartDate)
+      const result = courseStartDate
+        ? await api.assignCourse(userId, course.id, undefined, durationDays, courseStartDate)
         : await api.assignCourse(userId, course.id, undefined, durationDays);
       if (result?.assignment && result.assignment.course) {
         setRows((current) => sortAssignments([...current, result.assignment]));
@@ -794,37 +869,6 @@ export default function UserCoursesPanel({
                     onChange={(event) => setCourseSearch(event.target.value)}
                   />
                 </label>
-                <div className="ucp-assign-date">
-                  <label htmlFor="ucp-assign-start-date">تاريخ التعيين</label>
-                  <input
-                    id="ucp-assign-start-date"
-                    type="date"
-                    dir="ltr"
-                    min={tomorrowLocalDate()}
-                    value={assignStartDate}
-                    disabled={Boolean(assigningCourseId)}
-                    aria-label="تاريخ التعيين (اختياري)"
-                    onChange={(event) => {
-                      setAssignStartDate(event.target.value);
-                      setAssignError('');
-                    }}
-                  />
-                  {assignStartDate ? (
-                    <button
-                      type="button"
-                      className="cas-date-clear"
-                      disabled={Boolean(assigningCourseId)}
-                      onClick={() => {
-                        setAssignStartDate('');
-                        setAssignError('');
-                      }}
-                    >
-                      اليوم
-                    </button>
-                  ) : (
-                    <span className="ucp-assign-date-hint">اليوم (افتراضي)</span>
-                  )}
-                </div>
               </div>
 
               {assignError && (
@@ -897,6 +941,15 @@ export default function UserCoursesPanel({
                           onChange={(nextDays) =>
                             setDurationByCourse((prev) => ({ ...prev, [course.id]: nextDays }))
                           }
+                        />
+                        <CourseDatePicker
+                          courseTitle={course.title}
+                          value={startDateByCourse[course.id] ?? ''}
+                          disabled={Boolean(assigningCourseId)}
+                          onChange={(nextDate) => {
+                            setStartDateByCourse((prev) => ({ ...prev, [course.id]: nextDate }));
+                            setAssignError('');
+                          }}
                         />
                         <button
                           type="button"

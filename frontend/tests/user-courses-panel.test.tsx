@@ -519,7 +519,7 @@ describe('user courses panel delete and assign actions', () => {
     });
   });
 
-  it('rejects a past startDate and sends a future startDate when assigning a course', async () => {
+  it('rejects a past startDate and sends a future startDate per course when assigning', async () => {
     renderPage();
     await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
     await openPanel(0);
@@ -527,7 +527,12 @@ describe('user courses panel delete and assign actions', () => {
     fireEvent.click(screen.getByRole('button', { name: 'تعيين كورسات' }));
     await waitFor(() => expect(document.querySelectorAll('.ucp-assign-row')).toHaveLength(2));
 
-    const dateInput = screen.getByLabelText('تاريخ التعيين (اختياري)') as HTMLInputElement;
+    const dateInput = screen.getByLabelText('تاريخ التعيين لكورس مهارات التواصل الفعّال') as HTMLInputElement;
+    const otherDateBtn = screen.getByLabelText('اختيار تاريخ التعيين لكورس إدارة المخزون الدوائي');
+    const c5DateBtn = screen.getByLabelText('اختيار تاريخ التعيين لكورس مهارات التواصل الفعّال');
+    expect(c5DateBtn.textContent).toBe('اليوم');
+    expect(otherDateBtn.textContent).toBe('اليوم');
+
     const now = new Date();
     const toLocalIso = (offsetDays: number) => {
       const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
@@ -545,7 +550,11 @@ describe('user courses panel delete and assign actions', () => {
     expect(api.assignCourse).not.toHaveBeenCalled();
 
     const futureDate = toLocalIso(5);
+    const [y, m, d] = futureDate.split('-');
     fireEvent.change(dateInput, { target: { value: futureDate } });
+    expect(c5DateBtn.textContent).toBe(`${d}/${m}/${y}`);
+    expect(otherDateBtn.textContent).toBe('اليوم');
+
     fireEvent.click(screen.getByLabelText('تعيين كورس مهارات التواصل الفعّال'));
     await waitFor(() => expect(panelRows()).toHaveLength(5));
     expect(api.assignCourse).toHaveBeenCalledWith('u1', 'c5', undefined, 6, futureDate);
