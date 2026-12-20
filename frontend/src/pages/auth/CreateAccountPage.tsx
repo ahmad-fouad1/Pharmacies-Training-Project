@@ -307,8 +307,9 @@ export default function CreateAccountPage() {
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
-                  placeholder="4 أحرف على الأقل"
-                  minLength={4}
+                  placeholder="8 أحرف على الأقل"
+                  minLength={8}
+                  maxLength={128}
                   value={form.password}
                   onChange={(event) => setField('password', event.target.value)}
                   required

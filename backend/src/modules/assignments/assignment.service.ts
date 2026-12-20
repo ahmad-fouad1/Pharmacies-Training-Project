@@ -141,12 +141,24 @@ function courseAssignmentMessage(name: string, courseTitle: string, dueDate: str
 
 type Schedule = { startDate: string; durationDays: number; dueDate: string };
 
-function scheduleFromInput(
+export function scheduleFromInput(
   startInput: string | undefined,
   durationInput: number | undefined,
   dueInput: string | undefined,
   fallbackDurationDays: number,
+  options?: { rejectPastStartDate?: boolean },
 ): Schedule {
+  if (
+    options?.rejectPastStartDate &&
+    startInput !== undefined &&
+    dayDifference(todayUtc(), startInput) < 0
+  ) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "startDate cannot be in the past.",
+    );
+  }
   const startDate = startInput ?? todayUtc();
 
   if (dueInput !== undefined) {
@@ -511,6 +523,7 @@ export async function createAssignment(input: AssignmentCreateInput) {
     input.durationDays,
     input.dueDate,
     course.default_duration_days,
+    { rejectPastStartDate: true },
   );
 
   const assignment = await prisma.$transaction(async (tx) => {
@@ -656,6 +669,7 @@ export async function assignCourseByFilters(input: CourseAssignByInput) {
     input.durationDays,
     input.dueDate,
     course.default_duration_days,
+    { rejectPastStartDate: true },
   );
 
   const students = await prisma.user.findMany({

@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, api } from '../../services/api/client';
 import type { StudentListQuery } from '../../services/api/client';
 import { Icon } from '../../components/ui/Icons';
+import { isFutureDateOnly, tomorrowLocalDate } from '../../lib/dates';
 import QuestionEditorFields, {
   emptyQuestionDraft,
   questionError,
@@ -170,6 +171,7 @@ export default function CreateCourseModal({
   const [assignedUsers, setAssignedUsers] = useState<StudentListItem[]>([]);
   const [resolving, setResolving] = useState(false);
   const [skippingPolicy, setSkippingPolicy] = useState<'ALLOWED' | 'NOT_ALLOWED'>('NOT_ALLOWED');
+  const [assignStartDate, setAssignStartDate] = useState('');
 
   const [pathTerm, setPathTerm] = useState('');
   const [paths, setPaths] = useState<LearningPathListItem[]>([]);
@@ -224,6 +226,7 @@ export default function CreateCourseModal({
     setDraftCriteria(EMPTY_CRITERIA);
     setAssignedUsers([]);
     setResolving(false);
+    setAssignStartDate('');
     setPathTerm('');
     setPaths([]);
     setPathTotal(0);
@@ -593,6 +596,10 @@ export default function CreateCourseModal({
     if (busy) return;
     setFormError('');
     if (!validate()) return;
+    if (assignedUsers.length > 0 && assignStartDate && !isFutureDateOnly(assignStartDate)) {
+      setFormError('يجب اختيار تاريخ تعيين مستقبلي، أو ترك الحقل فارغًا لاستخدام تاريخ اليوم.');
+      return;
+    }
 
     const days = Number(defaultDuration);
     const minutes = videoMinutes === '' ? null : Number(videoMinutes);
@@ -647,7 +654,13 @@ export default function CreateCourseModal({
     for (const [index, student] of assignedUsers.entries()) {
       setProgress(`جارٍ تعيين المتدرّب ${index + 1} من ${assignedUsers.length}…`);
       try {
-        await api.assignCourse(student.id, course.id, skippingPolicy);
+        await api.assignCourse(
+          student.id,
+          course.id,
+          skippingPolicy,
+          undefined,
+          assignStartDate || undefined,
+        );
         report.assigned += 1;
       } catch (err) {
         if (err instanceof ApiError && err.code === 'ASSIGNMENT_ALREADY_EXISTS') {
@@ -988,6 +1001,36 @@ export default function CreateCourseModal({
                       <span className={`ccs-switch-status ${skippingPolicy === 'ALLOWED' ? 'status-allowed' : 'status-blocked'}`}>
                         {skippingPolicy === 'ALLOWED' ? 'مسموح' : 'غير مسموح'}
                       </span>
+                    </div>
+                    <div className="ccs-date-row">
+                      <label htmlFor="ccs-start-date">تاريخ التعيين (اختياري):</label>
+                      <input
+                        id="ccs-start-date"
+                        type="date"
+                        dir="ltr"
+                        min={tomorrowLocalDate()}
+                        value={assignStartDate}
+                        disabled={busy}
+                        onChange={(event) => {
+                          setAssignStartDate(event.target.value);
+                          setFormError('');
+                        }}
+                      />
+                      {assignStartDate ? (
+                        <button
+                          type="button"
+                          className="cas-date-clear"
+                          disabled={busy}
+                          onClick={() => {
+                            setAssignStartDate('');
+                            setFormError('');
+                          }}
+                        >
+                          اليوم
+                        </button>
+                      ) : (
+                        <span className="ccs-date-hint">اتركه فارغًا لتاريخ اليوم</span>
+                      )}
                     </div>
                     {criteriaChips.length > 0 && (
                       <div className="ccs-chips">

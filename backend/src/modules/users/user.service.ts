@@ -44,11 +44,11 @@ export async function createUser(input: unknown) {
     );
   }
 
-  if (password.length < 4) {
+  if (password.length < 8 || password.length > 128) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
-      "Password must be at least 4 characters long.",
+      "Password must be between 8 and 128 characters long.",
     );
   }
 

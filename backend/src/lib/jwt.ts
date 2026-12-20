@@ -10,6 +10,7 @@ import type { ApiRole } from "./roles";
 export type JwtPayload = {
   sub: string;
   role: ApiRole;
+  ver?: number;
 };
 
 // --------------------------------------------------
@@ -23,6 +24,7 @@ export const signAccessToken = (
     payload,
     env.JWT_SECRET,
     {
+      algorithm: "HS256",
       expiresIn:
         env.JWT_EXPIRES_IN as jwt.SignOptions["expiresIn"],
     }
@@ -36,6 +38,9 @@ export const signAccessToken = (
 export const verifyAccessToken = (token: string) => {
   return jwt.verify(
     token,
-    env.JWT_SECRET
+    env.JWT_SECRET,
+    {
+      algorithms: ["HS256"],
+    }
   ) as JwtPayload;
 };

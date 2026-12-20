@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 import { Icon } from '../../components/ui/Icons';
+import { isFutureDateOnly, tomorrowLocalDate } from '../../lib/dates';
 import { ApiError, api } from '../../services/api/client';
 import type { StudentListItem, ReferenceItem, Gender } from '../../types';
 
@@ -108,6 +109,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState('');
   const [skippingPolicy, setSkippingPolicy] = useState<'ALLOWED' | 'NOT_ALLOWED'>('NOT_ALLOWED');
+  const [startDate, setStartDate] = useState('');
   
   // Assigned user IDs (to filter them out from the list)
   const [assignedUserIds, setAssignedUserIds] = useState<Set<string>>(new Set());
@@ -134,6 +136,7 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
     setAssignedReady(false);
     setProgress('');
     setBusy(false);
+    setStartDate('');
   }, [target]);
 
   useLayoutEffect(() => {
@@ -298,6 +301,11 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
   const saveAssignment = async () => {
     if (resolving || busy || !target) return;
 
+    if (target.kind === 'course' && startDate && !isFutureDateOnly(startDate)) {
+      setUserError('يجب اختيار تاريخ مستقبلي، أو ترك الحقل فارغًا لاستخدام تاريخ اليوم.');
+      return;
+    }
+
     setResolving(true);
     setUserError('');
     setReferenceError('');
@@ -336,7 +344,13 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
         for (const [index, user] of resolved.entries()) {
           setProgress(`جارٍ التعيين: ${index + 1} من ${resolved.length}…`);
           try {
-            await api.assignCourse(user.id, target.id, skippingPolicy);
+            await api.assignCourse(
+              user.id,
+              target.id,
+              skippingPolicy,
+              undefined,
+              startDate || undefined,
+            );
             report.assigned += 1;
           } catch (err) {
             if (
@@ -599,6 +613,44 @@ export default function AssignmentModal({ target, onClose, onSuccess }: Assignme
               </div>
             </section>
           </div>
+
+          {target && target.kind === 'course' && (
+            <div className="cas-date-row">
+              <div className="cas-date-field">
+                <label htmlFor="cas-start-date">تاريخ التعيين (اختياري)</label>
+                <div className="cas-date-control">
+                  <input
+                    id="cas-start-date"
+                    type="date"
+                    dir="ltr"
+                    min={tomorrowLocalDate()}
+                    value={startDate}
+                    disabled={busy || resolving}
+                    onChange={(event) => {
+                      setStartDate(event.target.value);
+                      setUserError('');
+                    }}
+                  />
+                  {startDate && (
+                    <button
+                      type="button"
+                      className="cas-date-clear"
+                      disabled={busy || resolving}
+                      onClick={() => {
+                        setStartDate('');
+                        setUserError('');
+                      }}
+                    >
+                      اليوم
+                    </button>
+                  )}
+                </div>
+              </div>
+              <small className="cas-date-hint">
+                اتركه فارغًا لاستخدام تاريخ اليوم — تُحتسب المهلة تلقائيًا من المدة الافتراضية للكورس.
+              </small>
+            </div>
+          )}
 
           <p className="cco-note">
             تُحدَّد قائمة المتدرّبين النشطين في المجموعات عند التعيين. الحد الأقصى {ASSIGN_BATCH_SIZE}{' '}

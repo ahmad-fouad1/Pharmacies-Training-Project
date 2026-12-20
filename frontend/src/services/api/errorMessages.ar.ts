@@ -6,6 +6,7 @@ export const arabicErrorMessages: Readonly<Record<string, string>> = {
   FORBIDDEN: 'ليست لديك صلاحية للوصول إلى هنا.',
   INVALID_CREDENTIALS: 'بيانات الدخول غير صحيحة.',
   ACCOUNT_NOT_ACTIVE: 'هذا الحساب غير مُفعَّل. تواصل مع المسؤول.',
+  RATE_LIMITED: 'تم إجراء محاولات كثيرة جدًا. يُرجى الانتظار قليلًا ثم المحاولة مرة أخرى.',
   PASSWORD_MISMATCH: 'كلمتا المرور غير متطابقتين.',
   RESET_TOKEN_INVALID_OR_EXPIRED:
     'رابط إعادة تعيين كلمة المرور غير صالح أو منتهي الصلاحية أو تم استخدامه من قبل.',

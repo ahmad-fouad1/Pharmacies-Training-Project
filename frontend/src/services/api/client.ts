@@ -46,25 +46,53 @@ import type {
   SubmissionReviewStatus,
   UserStatus,
 } from '../../types';
+import { notifyUnauthorized } from '../../lib/events';
 import { arabicMessageForCode } from './errorMessages.ar';
 
 const API_URL = (import.meta.env.VITE_API_URL || '/api/v1').replace(/\/$/, '');
-const TOKEN_KEY = 'portal_token';
+export const TOKEN_KEY = 'portal_token';
 
-let token = localStorage.getItem(TOKEN_KEY) ?? '';
+const PUBLIC_AUTH_PATHS = new Set([
+  '/auth/login',
+  '/auth/forgot-password',
+  '/auth/reset-password',
+]);
 
 export function getToken() {
-  return token;
+  return localStorage.getItem(TOKEN_KEY) ?? '';
 }
 
 export function setToken(value: string) {
-  token = value;
   localStorage.setItem(TOKEN_KEY, value);
 }
 
 export function clearToken() {
-  token = '';
   localStorage.removeItem(TOKEN_KEY);
+}
+
+export function normalizeLoginIdentifier(
+  raw: string,
+): { phone: string } | { email: string } {
+  const trimmed = raw.trim();
+  if (trimmed.includes('@')) {
+    return { email: trimmed.toLowerCase() };
+  }
+
+  const asciiDigits = trimmed
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+  const compact = asciiDigits.replace(/[\s\-().]/g, '');
+
+  const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
+  const normalized = egyptPrefix
+    ? egyptPrefix[1].startsWith('0')
+      ? egyptPrefix[1]
+      : `0${egyptPrefix[1]}`
+    : compact;
+
+  return /^\d+$/.test(normalized)
+    ? { phone: normalized }
+    : { email: trimmed.toLowerCase() };
 }
 
 export class ApiError extends Error {
@@ -83,12 +111,14 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   // fetch sets the multipart boundary itself; declaring a Content-Type here
   // would overwrite it and the server could not parse the body.
   const isFormData = options.body instanceof FormData;
+  const currentToken = getToken();
+  const shouldAttachAuth = Boolean(currentToken) && !PUBLIC_AUTH_PATHS.has(path);
 
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
     headers: {
       ...(options.body && !isFormData ? { 'Content-Type': 'application/json' } : {}),
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(shouldAttachAuth ? { Authorization: `Bearer ${currentToken}` } : {}),
       ...(options.headers ?? {}),
     },
   }).catch((error: unknown) => {
@@ -106,7 +136,11 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     const error = (body as { error?: { code?: string; message?: string } } | null)
       ?.error;
-    const code = error?.code ?? 'INTERNAL_ERROR';
+    const code = error?.code ?? (response.status === 429 ? 'RATE_LIMITED' : 'INTERNAL_ERROR');
+    if (response.status === 401 && currentToken && path !== '/auth/login') {
+      clearToken();
+      notifyUnauthorized();
+    }
     throw new ApiError(response.status, code, arabicMessageForCode(code));
   }
   return body as T;
@@ -205,10 +239,7 @@ export interface SubmissionListQuery {
 
 export const api = {
   login(identifier: string, password: string) {
-    const isPhone = /^\d+$/.test(identifier.trim());
-    const body = isPhone
-      ? { phone: identifier.trim(), password }
-      : { email: identifier.trim().toLowerCase(), password };
+    const body = { ...normalizeLoginIdentifier(identifier), password };
     return request<LoginResult>('/auth/login', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -399,12 +430,13 @@ export const api = {
     });
   },
 
-  /** Assign one course to one student, optionally overriding the default window in days. */
+  /** Assign one course to one student, optionally overriding the default window in days or start date. */
   assignCourse(
     userId: string,
     courseId: string,
     skipping?: SkippingPolicy,
     durationDays?: number,
+    startDate?: string,
   ) {
     return request<{ assignment: AdminAssignment }>('/assignments', {
       method: 'POST',
@@ -413,6 +445,7 @@ export const api = {
         courseId,
         ...(skipping !== undefined ? { skipping } : {}),
         ...(durationDays !== undefined ? { durationDays } : {}),
+        ...(startDate ? { startDate } : {}),
       }),
     });
   },
@@ -558,9 +591,10 @@ export const api = {
    * src cannot reach them — fetch the bytes and hand back a blob instead.
    */
   async loadSubmissionAttachment(id: string, attachmentId: string) {
+    const currentToken = getToken();
     const response = await fetch(
       `${API_URL}/submissions/${id}/attachments/${attachmentId}/preview`,
-      { headers: token ? { Authorization: `Bearer ${token}` } : {} },
+      { headers: currentToken ? { Authorization: `Bearer ${currentToken}` } : {} },
     ).catch((error: unknown) => {
       if (error instanceof TypeError) {
         throw new TypeError(arabicMessageForCode('NETWORK_ERROR'), { cause: error });
@@ -568,6 +602,10 @@ export const api = {
       throw error;
     });
     if (!response.ok) {
+      if (response.status === 401 && currentToken) {
+        clearToken();
+        notifyUnauthorized();
+      }
       throw new ApiError(
         response.status,
         'ATTACHMENT_PREVIEW_FAILED',

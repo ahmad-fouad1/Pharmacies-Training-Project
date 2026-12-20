@@ -8,7 +8,15 @@ import {
   type ReactNode,
 } from 'react';
 
-import { api, clearToken, getToken, setToken } from '../services/api/client';
+import { AUTH_UNAUTHORIZED_EVENT } from '../lib/events';
+import {
+  ApiError,
+  TOKEN_KEY,
+  api,
+  clearToken,
+  getToken,
+  setToken,
+} from '../services/api/client';
 import { initializePushNotifications, unregisterPushNotifications } from '../services/notifications';
 import type { AuthUser } from '../types';
 
@@ -36,8 +44,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then((profile) => {
         if (!cancelled) setUser(profile);
       })
-      .catch(() => {
-        clearToken();
+      .catch((error: unknown) => {
+        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+          clearToken();
+        }
         if (!cancelled) setUser(null);
       })
       .finally(() => {
@@ -45,6 +55,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       });
     return () => {
       cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      unregisterPushNotifications();
+      clearToken();
+      setUser(null);
+    };
+    window.addEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+    return () => {
+      window.removeEventListener(AUTH_UNAUTHORIZED_EVENT, handleUnauthorized);
+    };
+  }, []);
+
+  useEffect(() => {
+    let activeRequest = 0;
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key !== null && event.key !== TOKEN_KEY) return;
+      if (!event.newValue) {
+        activeRequest += 1;
+        setUser(null);
+        return;
+      }
+      const requestId = ++activeRequest;
+      api
+        .me()
+        .then((profile) => {
+          if (requestId === activeRequest) setUser(profile);
+        })
+        .catch((error: unknown) => {
+          if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
+            clearToken();
+          }
+          if (requestId === activeRequest) setUser(null);
+        });
+    };
+    window.addEventListener('storage', handleStorage);
+    return () => {
+      window.removeEventListener('storage', handleStorage);
     };
   }, []);
 

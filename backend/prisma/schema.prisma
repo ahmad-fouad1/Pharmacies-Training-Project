@@ -84,6 +84,7 @@ model User {
   gender       Gender
   role         UserRole   @default(STUDENT)
   status       UserStatus @default(INACTIVE)
+  tokenVersion Int        @default(0)
   branchId     String     @db.Text
   jobId        String     @db.Text
   createdAt    DateTime   @default(now()) @db.Timestamp(3)

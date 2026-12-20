@@ -518,6 +518,38 @@ describe('user courses panel delete and assign actions', () => {
       );
     });
   });
+
+  it('rejects a past startDate and sends a future startDate when assigning a course', async () => {
+    renderPage();
+    await waitFor(() => expect(document.querySelectorAll('.up-row')).toHaveLength(5));
+    await openPanel(0);
+
+    fireEvent.click(screen.getByRole('button', { name: 'تعيين كورسات' }));
+    await waitFor(() => expect(document.querySelectorAll('.ucp-assign-row')).toHaveLength(2));
+
+    const dateInput = screen.getByLabelText('تاريخ التعيين (اختياري)') as HTMLInputElement;
+    const now = new Date();
+    const toLocalIso = (offsetDays: number) => {
+      const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offsetDays);
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    };
+
+    const yesterday = toLocalIso(-1);
+    fireEvent.change(dateInput, { target: { value: yesterday } });
+    fireEvent.click(screen.getByLabelText('تعيين كورس مهارات التواصل الفعّال'));
+    await waitFor(() => {
+      expect(document.querySelector('.ucp-assign-pane .ucp-inline-error')?.textContent).toContain(
+        'يجب اختيار تاريخ مستقبلي',
+      );
+    });
+    expect(api.assignCourse).not.toHaveBeenCalled();
+
+    const futureDate = toLocalIso(5);
+    fireEvent.change(dateInput, { target: { value: futureDate } });
+    fireEvent.click(screen.getByLabelText('تعيين كورس مهارات التواصل الفعّال'));
+    await waitFor(() => expect(panelRows()).toHaveLength(5));
+    expect(api.assignCourse).toHaveBeenCalledWith('u1', 'c5', undefined, 6, futureDate);
+  });
 });
 
 describe('user courses panel dismissal', () => {

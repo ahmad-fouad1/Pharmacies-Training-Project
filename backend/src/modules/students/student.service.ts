@@ -419,7 +419,7 @@ export async function adminResetPassword(userId: string, newPassword: string) {
 
   await prisma.user.update({
     where: { id: userId },
-    data: { passwordHash },
+    data: { passwordHash, tokenVersion: { increment: 1 } },
   });
 
   return { success: true, userName: user.name };

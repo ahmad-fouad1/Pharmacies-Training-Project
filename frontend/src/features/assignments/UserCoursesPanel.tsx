@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 
 import { api } from '../../services/api/client';
 import { Icon } from '../../components/ui/Icons';
+import { isFutureDateOnly, tomorrowLocalDate } from '../../lib/dates';
 import { notifyDataChanged } from '../../lib/events';
 import type {
   AdminAssignment,
@@ -232,6 +233,7 @@ export default function UserCoursesPanel({
   const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [courseSearch, setCourseSearch] = useState('');
   const [durationByCourse, setDurationByCourse] = useState<Record<string, number>>({});
+  const [assignStartDate, setAssignStartDate] = useState('');
   const [assigningCourseId, setAssigningCourseId] = useState('');
   const [assignError, setAssignError] = useState('');
 
@@ -397,11 +399,17 @@ export default function UserCoursesPanel({
 
   const handleAssign = async (course: CourseListItem) => {
     if (assigningCourseId) return;
+    if (assignStartDate && !isFutureDateOnly(assignStartDate)) {
+      setAssignError('يجب اختيار تاريخ مستقبلي، أو ترك الحقل فارغًا لاستخدام تاريخ اليوم.');
+      return;
+    }
     const durationDays = clampDays(durationByCourse[course.id] ?? course.defaultDurationDays);
     setAssigningCourseId(course.id);
     setAssignError('');
     try {
-      const result = await api.assignCourse(userId, course.id, undefined, durationDays);
+      const result = assignStartDate
+        ? await api.assignCourse(userId, course.id, undefined, durationDays, assignStartDate)
+        : await api.assignCourse(userId, course.id, undefined, durationDays);
       if (result?.assignment && result.assignment.course) {
         setRows((current) => sortAssignments([...current, result.assignment]));
       } else {
@@ -786,6 +794,37 @@ export default function UserCoursesPanel({
                     onChange={(event) => setCourseSearch(event.target.value)}
                   />
                 </label>
+                <div className="ucp-assign-date">
+                  <label htmlFor="ucp-assign-start-date">تاريخ التعيين</label>
+                  <input
+                    id="ucp-assign-start-date"
+                    type="date"
+                    dir="ltr"
+                    min={tomorrowLocalDate()}
+                    value={assignStartDate}
+                    disabled={Boolean(assigningCourseId)}
+                    aria-label="تاريخ التعيين (اختياري)"
+                    onChange={(event) => {
+                      setAssignStartDate(event.target.value);
+                      setAssignError('');
+                    }}
+                  />
+                  {assignStartDate ? (
+                    <button
+                      type="button"
+                      className="cas-date-clear"
+                      disabled={Boolean(assigningCourseId)}
+                      onClick={() => {
+                        setAssignStartDate('');
+                        setAssignError('');
+                      }}
+                    >
+                      اليوم
+                    </button>
+                  ) : (
+                    <span className="ucp-assign-date-hint">اليوم (افتراضي)</span>
+                  )}
+                </div>
               </div>
 
               {assignError && (

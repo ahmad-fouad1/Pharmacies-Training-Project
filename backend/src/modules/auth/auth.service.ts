@@ -43,6 +43,14 @@ export async function login(input: unknown) {
     );
   }
 
+  if (password.length > 128) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Password must not exceed 128 characters.",
+    );
+  }
+
   if (phone && !/^0\d{10}$/.test(phone)) {
     throw new AppError(
       400,
@@ -57,7 +65,9 @@ export async function login(input: unknown) {
 
   const user = phone
     ? await prisma.user.findUnique({ where: { phone } })
-    : await prisma.user.findFirst({ where: { email } });
+    : await prisma.user.findFirst({
+        where: { email: { equals: email, mode: "insensitive" } },
+      });
 
   // Always run a bcrypt comparison. Skipping it for unknown accounts would make
   // those responses measurably faster and leak which phone numbers are registered.
@@ -82,7 +92,11 @@ export async function login(input: unknown) {
   }
 
   const role = toApiRole(user.role);
-  const accessToken = signAccessToken({ sub: user.id, role });
+  const accessToken = signAccessToken({
+    sub: user.id,
+    role,
+    ver: user.tokenVersion,
+  });
 
   return {
     accessToken,
@@ -145,7 +159,7 @@ export async function forgotPassword(input: unknown) {
 
   const user = await prisma.user.findFirst({
     where: {
-      email,
+      email: { equals: email, mode: "insensitive" },
       status: "ACTIVE",
     },
     select: {
@@ -284,7 +298,7 @@ export async function resetPassword(input: unknown) {
 
       await tx.user.update({
         where: { id: tokenRecord.userId },
-        data: { passwordHash },
+        data: { passwordHash, tokenVersion: { increment: 1 } },
       });
 
       // Invalidate any other reset links issued for the account.

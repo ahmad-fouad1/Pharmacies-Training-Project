@@ -1101,6 +1101,31 @@ dialog.cas-dialog { width: min(700px, calc(100vw - 34px)); max-width: none; max-
 .ccs-switch-status.status-allowed { color: #477451; }
 .ccs-switch-status.status-blocked { color: #B95C50; }
 
+/* Optional future assignment start date controls */
+.cas-date-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; background: #F7F5F3; border: 1px solid var(--border); border-radius: 8px; }
+.cas-date-field { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; }
+.cas-date-field label { font-size: 12px; font-weight: 600; color: #6B5E53; }
+.cas-date-control { display: inline-flex; align-items: center; gap: 8px; }
+.cas-date-control input[type="date"],
+.ccs-date-row input[type="date"],
+.ucp-assign-date input[type="date"] { padding: 5px 8px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: #2D241E; font-size: 12px; font-family: inherit; }
+.cas-date-control input[type="date"]:focus,
+.ccs-date-row input[type="date"]:focus,
+.ucp-assign-date input[type="date"]:focus { outline: none; border-color: #477451; }
+.cas-date-control input[type="date"]:disabled,
+.ccs-date-row input[type="date"]:disabled,
+.ucp-assign-date input[type="date"]:disabled { opacity: 0.55; cursor: not-allowed; }
+.cas-date-clear { padding: 4px 8px; border: 1px solid var(--border); border-radius: 6px; background: #fff; color: #6B5E53; font-size: 11px; font-weight: 600; cursor: pointer; }
+.cas-date-clear:hover:not(:disabled) { background: #EFECE8; color: #2D241E; }
+.cas-date-clear:disabled { opacity: 0.55; cursor: not-allowed; }
+.cas-date-hint { font-size: 11px; color: #6B5E53; line-height: 1.4; }
+.ccs-date-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 6px 0; padding: 8px 12px; background: #F7F5F3; border-radius: 6px; }
+.ccs-date-row label { font-size: 11px; font-weight: 600; color: #6B5E53; }
+.ccs-date-hint { font-size: 11px; color: #6B5E53; }
+.ucp-assign-date { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ucp-assign-date label { font-size: 11px; font-weight: 600; color: #6B5E53; white-space: nowrap; }
+.ucp-assign-date-hint { font-size: 11px; color: #6B5E53; }
+
 /* Skipping toggle switch in course details user list */
 .cod-skipping-cell { display: flex; align-items: center; gap: 8px; }
 .cod-switch { position: relative; width: 46px; height: 26px; border-radius: 13px; background: #D6CFC7; border: none; cursor: pointer; transition: background 0.2s ease; padding: 0; flex-shrink: 0; }

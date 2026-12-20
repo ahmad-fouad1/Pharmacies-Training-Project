@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import type { Gender } from "@prisma/client";
 import { prisma } from "../lib/prisma";
 import { verifyAccessToken } from "../lib/jwt";
 import { AppError } from "./error";
@@ -10,11 +11,15 @@ declare global {
     interface Request {
       user?: {
         id: string;
-        role: ApiRole;
-        branchId: string;
         name: string;
+        phone: string;
         email: string | null;
+        gender: Gender;
+        role: ApiRole;
         status: "ACTIVE" | "INACTIVE" | "SUSPENDED";
+        branchId: string;
+        jobId: string;
+        createdAt: Date;
       };
     }
   }
@@ -46,10 +51,15 @@ export async function authenticate(
       select: {
         id: true,
         name: true,
+        phone: true,
         email: true,
+        gender: true,
         role: true,
         status: true,
         branchId: true,
+        jobId: true,
+        createdAt: true,
+        tokenVersion: true,
       },
     });
 
@@ -57,13 +67,21 @@ export async function authenticate(
       throw new AppError(401, "UNAUTHORIZED", "User is inactive or does not exist.");
     }
 
+    if ((payload.ver ?? 0) !== user.tokenVersion) {
+      throw new AppError(401, "UNAUTHORIZED", "Session is no longer valid.");
+    }
+
     req.user = {
       id: user.id,
-      role: toApiRole(user.role),
-      branchId: user.branchId,
       name: user.name,
+      phone: user.phone,
       email: user.email,
+      gender: user.gender,
+      role: toApiRole(user.role),
       status: user.status,
+      branchId: user.branchId,
+      jobId: user.jobId,
+      createdAt: user.createdAt,
     };
 
     return next();
