@@ -84,7 +84,19 @@ export type InspectedUpload = {
   /** Extension chosen from the file's own bytes, never from the client name. */
   extension: string;
   family: AttachmentFamily;
+  mimeType: string;
   sizeBytes: number;
+};
+
+const MIME_BY_EXTENSION: Record<string, string> = {
+  jpg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+  heic: "image/heic",
+  avif: "image/avif",
+  webm: "audio/webm",
+  ogg: "audio/ogg",
+  m4a: "audio/mp4",
 };
 
 const SIGNATURE_LENGTH = 12;
@@ -214,7 +226,12 @@ export async function inspectStagedUpload(
     );
   }
 
-  return { extension: detected.extension, family: detected.family, sizeBytes };
+  return {
+    extension: detected.extension,
+    family: detected.family,
+    mimeType: MIME_BY_EXTENSION[detected.extension] ?? "application/octet-stream",
+    sizeBytes,
+  };
 }
 
 /**

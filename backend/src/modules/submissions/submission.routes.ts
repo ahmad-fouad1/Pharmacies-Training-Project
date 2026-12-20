@@ -202,7 +202,7 @@ async function sendAttachmentStream(
   res.setHeader("Content-Type", attachment.mimeType);
   res.setHeader(
     "Content-Disposition",
-    `inline; filename="${sanitizeFileName(attachment.fileName)}"`,
+    buildContentDisposition(attachment.fileName),
   );
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
@@ -231,24 +231,58 @@ async function sendAttachmentStream(
   }
 
   return new Promise<Response>((resolve) => {
-    stream.once("error", () => {
-      stream.destroy();
-      resolve(res.status(500).end());
+    let settled = false;
+    const finish = () => {
+      if (!settled) {
+        settled = true;
+        resolve(res);
+      }
+    };
+
+    res.once("close", () => {
+      if (!stream.destroyed) stream.destroy();
+      finish();
     });
+
+    stream.once("error", () => {
+      if (!stream.destroyed) stream.destroy();
+      if (!res.headersSent) {
+        res.status(500).end();
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+      finish();
+    });
+
+    stream.once("close", finish);
     stream.pipe(res);
-    stream.once("close", () => resolve(res));
   });
 }
 
-function sanitizeFileName(fileName: string | null): string {
+export function buildContentDisposition(fileName: string | null): string {
   const base = (fileName ?? "attachment").trim() || "attachment";
-  const cleaned = Array.from(base)
-    .filter((char) => {
-      const code = char.charCodeAt(0);
-      return code >= 32 && code !== 127 && char !== '"' && char !== "\\";
-    })
-    .join("");
-  return cleaned || "attachment";
+  const cleaned =
+    Array.from(base)
+      .filter((char) => {
+        const code = char.charCodeAt(0);
+        return code >= 32 && code !== 127 && char !== '"' && char !== "\\";
+      })
+      .join("") || "attachment";
+
+  const hasNonAscii = Array.from(cleaned).some((char) => char.charCodeAt(0) > 126);
+  const replaced = cleaned.replace(/[^\x20-\x7e]/g, "_");
+  const hasAsciiAlnum = /[A-Za-z0-9]/.test(replaced);
+  const safeExtMatch = /\.([A-Za-z0-9]{1,10})$/.exec(cleaned);
+  const asciiFallback = hasAsciiAlnum
+    ? replaced
+    : safeExtMatch
+      ? `attachment.${safeExtMatch[1]}`
+      : "attachment";
+
+  if (hasNonAscii) {
+    return `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(cleaned)}`;
+  }
+  return `inline; filename="${asciiFallback}"`;
 }
 
 type ParsedRange = { start: number; end: number } | null | "invalid";

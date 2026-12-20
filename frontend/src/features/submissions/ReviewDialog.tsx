@@ -3,7 +3,6 @@ import { useEffect, useRef, useState } from 'react';
 import { api, ApiError } from '../../services/api/client';
 import { Icon } from '../../components/ui/Icons';
 import WhatsAppButton from '../../components/ui/WhatsAppButton';
-import { notifyDataChanged } from '../../lib/events';
 import type {
   SubmissionAttachment,
   SubmissionDetail,
@@ -102,13 +101,6 @@ export default function ReviewDialog({
             .loadSubmissionAttachment(submissionId, attachment.id)
             .then((blob) => {
               if (cancelled) return;
-              console.log('Loaded attachment:', {
-                id: attachment.id,
-                type: attachment.type,
-                fileName: attachment.fileName,
-                blobType: blob.type,
-                blobSize: blob.size,
-              });
               const url = URL.createObjectURL(blob);
               urlsRef.current.push(url);
               setUrls((current) => ({ ...current, [attachment.id]: url }));
@@ -190,8 +182,7 @@ export default function ReviewDialog({
     try {
       await api.redoSubmission(submissionId);
       show('تم حذف التسليم وإعادة ضبط المهمّة لإعادتها.');
-      notifyDataChanged();
-      onClose();
+      onReviewed();
     } catch (err) {
       show(err instanceof ApiError ? err.message : 'تعذّرت إعادة المهمّة.', 'error');
     } finally {
@@ -348,7 +339,7 @@ export default function ReviewDialog({
         <button
           type="button"
           className="button button-danger"
-          disabled={redoing || loading || !detail}
+          disabled={redoing || submitting || loading || !detail}
           onClick={() => void handleRedo()}
         >
           <Icon name="trash" />
@@ -357,7 +348,7 @@ export default function ReviewDialog({
         <button
           type="button"
           className="button button-accept"
-          disabled={submitting || loading || !detail}
+          disabled={submitting || redoing || loading || !detail}
           onClick={() => void submitReview()}
         >
           <Icon name={isReReview ? 'edit' : 'check'} />

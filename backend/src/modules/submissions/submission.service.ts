@@ -253,7 +253,7 @@ export async function submitMyAssignment(
     select: {
       id: true,
       status: true,
-      attachments: { where: { type: "VOICE" }, select: { id: true } },
+      attachments: { select: { id: true, type: true, fileSizeBytes: true } },
     },
   });
 
@@ -265,9 +265,15 @@ export async function submitMyAssignment(
     );
   }
 
+  const existingImages =
+    existing?.attachments.filter((item) => item.type === "IMAGE").length ?? 0;
+  const existingVoices =
+    existing?.attachments.filter((item) => item.type === "VOICE").length ?? 0;
+  const incomingImages = attachments.filter((item) => item.type === "IMAGE").length;
+
   // The per-request count allows one VOICE, but uploads are additive — without
   // this guard repeated uploads could stack several recordings on one submission.
-  if (attachments.some((item) => item.type === "VOICE") && (existing?.attachments.length ?? 0) > 0) {
+  if (attachments.some((item) => item.type === "VOICE") && existingVoices > 0) {
     throw new AppError(
       409,
       "VOICE_ALREADY_UPLOADED",
@@ -276,6 +282,14 @@ export async function submitMyAssignment(
   }
 
   assertUploadCounts(attachments);
+  if (existingImages + incomingImages > MAX_IMAGES_PER_SUBMISSION) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      `At most ${MAX_IMAGES_PER_SUBMISSION} image attachments are allowed per submission.`,
+    );
+  }
+
   await assertWithinSubmissionBudget(
     existing?.id ?? null,
     attachments.reduce((total, item) => total + item.sizeBytes, 0),
@@ -295,36 +309,97 @@ export async function submitMyAssignment(
 
   const submissionId = existing?.id ?? newId();
 
-  // Files move first: a row is only ever created for a path that exists. If the
-  // database write then fails, the files just stored are removed again below.
+  // Files move first: a row is only ever created for a path that exists. If a
+  // later move or the database write fails, the files just stored are removed.
   const stored: StoredUpload[] = [];
-  for (const item of inspected) {
-    const relativePath = await commitStagedUpload(
-      item.attachment.stagingPath,
-      submissionId,
-      item.attachmentId,
-      item.inspected.extension,
-    );
-    stored.push({
-      attachmentId: item.attachmentId,
-      relativePath,
-      type: item.attachment.type,
-      fileName: item.attachment.fileName,
-      mimeType: item.attachment.mimeType,
-      fileSizeBytes: item.inspected.sizeBytes,
-      durationSeconds:
-        item.attachment.type === "VOICE" ? item.attachment.durationSeconds : null,
-    });
+  try {
+    for (const item of inspected) {
+      const relativePath = await commitStagedUpload(
+        item.attachment.stagingPath,
+        submissionId,
+        item.attachmentId,
+        item.inspected.extension,
+      );
+      stored.push({
+        attachmentId: item.attachmentId,
+        relativePath,
+        type: item.attachment.type,
+        fileName: item.attachment.fileName,
+        mimeType: item.inspected.mimeType,
+        fileSizeBytes: item.inspected.sizeBytes,
+        durationSeconds:
+          item.attachment.type === "VOICE" ? item.attachment.durationSeconds : null,
+      });
+    }
+  } catch (error) {
+    await removeStoredFiles(stored.map((item) => item.relativePath));
+    throw error;
   }
 
   const paths = stored.map((item) => item.relativePath);
+  const storedBytesToAdd = stored.reduce((total, item) => total + item.fileSizeBytes, 0);
+  const storedImagesToAdd = stored.filter((item) => item.type === "IMAGE").length;
+  const storedVoicesToAdd = stored.filter((item) => item.type === "VOICE").length;
 
   try {
     await prisma.$transaction(async (tx) => {
-      if (existing) {
+      const txExisting = await tx.courseSubmission.findUnique({
+        where: { userId_courseId: { userId, courseId: assignment.course_id } },
+        select: {
+          id: true,
+          status: true,
+          attachments: { select: { type: true, fileSizeBytes: true } },
+        },
+      });
+
+      if (txExisting?.status === "REVIEWED") {
+        throw new AppError(
+          409,
+          "SUBMISSION_ALREADY_REVIEWED",
+          "This submission has been reviewed and can no longer be changed.",
+        );
+      }
+
+      if (!existing && txExisting) {
+        throw new AppError(
+          409,
+          "DUPLICATE_RESOURCE",
+          "A concurrent upload already created this submission. Please retry.",
+        );
+      }
+
+      const currentAttachments = txExisting?.attachments ?? [];
+      const currentImages = currentAttachments.filter((a) => a.type === "IMAGE").length;
+      const currentVoices = currentAttachments.filter((a) => a.type === "VOICE").length;
+      const currentBytes = currentAttachments.reduce((sum, a) => sum + a.fileSizeBytes, 0);
+
+      if (storedVoicesToAdd > 0 && currentVoices + storedVoicesToAdd > MAX_VOICE_PER_SUBMISSION) {
+        throw new AppError(
+          409,
+          "VOICE_ALREADY_UPLOADED",
+          "A submission holds at most one voice recording. Delete the existing one before uploading another.",
+        );
+      }
+
+      if (currentImages + storedImagesToAdd > MAX_IMAGES_PER_SUBMISSION) {
+        throw new AppError(
+          400,
+          "VALIDATION_ERROR",
+          `At most ${MAX_IMAGES_PER_SUBMISSION} image attachments are allowed per submission.`,
+        );
+      }
+
+      if (currentBytes + storedBytesToAdd > MAX_SUBMISSION_BYTES) {
+        throw tooLarge(
+          `Attachments must total at most ${formatSizeLimit(MAX_SUBMISSION_BYTES)} per submission ` +
+            `(this submission already stores ${currentBytes} bytes and the upload adds ${storedBytesToAdd}).`,
+        );
+      }
+
+      if (txExisting) {
         // Additive: keep existing attachments and append new ones.
         await tx.courseSubmission.update({
-          where: { id: existing.id },
+          where: { id: txExisting.id },
           data: { status: "NOT_REVIEWED", submittedAt: new Date() },
         });
       } else {
@@ -391,26 +466,42 @@ export async function deleteMySubmissionAttachment(
   if (!attachment) throw attachmentNotFound();
 
   const remaining = await prisma.$transaction(async (tx) => {
-    await tx.courseSubmissionAttachment.delete({ where: { id: attachmentId } });
+    const txSubmission = await tx.courseSubmission.findUnique({
+      where: { id: submission.id },
+      select: { id: true, status: true },
+    });
+    if (!txSubmission) throw submissionNotFound();
+    if (txSubmission.status !== "NOT_REVIEWED") {
+      throw new AppError(
+        409,
+        "SUBMISSION_ALREADY_REVIEWED",
+        "This submission has been reviewed and can no longer be changed.",
+      );
+    }
+
+    const deleted = await tx.courseSubmissionAttachment.deleteMany({
+      where: { id: attachmentId, submissionId: txSubmission.id },
+    });
+    if (deleted.count === 0) throw attachmentNotFound();
 
     const count = await tx.courseSubmissionAttachment.count({
-      where: { submissionId: submission.id },
+      where: { submissionId: txSubmission.id },
     });
 
     if (count === 0) {
       // A submission always has at least one file; removing the last one
       // removes the empty submission itself.
-      await tx.courseSubmission.delete({ where: { id: submission.id } });
+      await tx.courseSubmission.delete({ where: { id: txSubmission.id } });
       return null;
     }
 
     await tx.courseSubmission.update({
-      where: { id: submission.id },
+      where: { id: txSubmission.id },
       data: { submittedAt: new Date() },
     });
 
     return tx.courseSubmission.findUniqueOrThrow({
-      where: { id: submission.id },
+      where: { id: txSubmission.id },
       select: submissionDetailSelect,
     });
   });
@@ -649,14 +740,15 @@ export async function redoSubmission(submissionId: string) {
       where: { submissionId: submission.id },
     });
 
-    // Delete question submissions (answers)
+    // Delete question submissions (answers) for all questions in this course,
+    // including any questions that were later deactivated.
     await tx.questionSubmission.deleteMany({
       where: {
         userId: submission.userId,
         questionId: {
           in: (
             await tx.courseQuestion.findMany({
-              where: { courseId: submission.courseId, isActive: true },
+              where: { courseId: submission.courseId },
               select: { id: true },
             })
           ).map((q) => q.id),
@@ -669,12 +761,13 @@ export async function redoSubmission(submissionId: string) {
       where: { id: submission.id },
     });
 
-    // Reset the assignment completely
+    // Reset the assignment completely; keep a fresh started_at stamp so
+    // calculatePerformanceRate remains valid when the learner re-completes.
     await tx.userCourseAssignment.update({
       where: { id: assignment.id },
       data: {
         status: "IN_PROGRESS",
-        started_at: null,
+        started_at: new Date(),
         completed_at: null,
         performance_rate: null,
         video_ended_at: null,
@@ -692,14 +785,20 @@ export async function redoSubmission(submissionId: string) {
   // The rows are committed, so the files they referenced can go now.
   await removeStoredFiles(attachmentPaths);
 
-  // Reverse the learning stats for this completion
-  await reverseCourseCompletion(assignment.id);
+  // Reverse the learning stats only when this assignment had been completed.
+  if (assignment.status === "COMPLETED") {
+    await reverseCourseCompletion(assignment.id);
+  }
 
-  await sendPushNotification(
-    submission.userId,
-    "مطلوب منك إعادة الكورس",
-    `لم يصل أداؤك للمستوى المطلوب في كورس ${assignment.course.title}، لذلك يجب عليك إعادة مشاهدته مرة أخرى، من فضلك.`,
-  );
+  try {
+    await sendPushNotification(
+      submission.userId,
+      "مطلوب منك إعادة الكورس",
+      `لم يصل أداؤك للمستوى المطلوب في كورس ${assignment.course.title}، لذلك يجب عليك إعادة مشاهدته مرة أخرى، من فضلك.`,
+    );
+  } catch (error) {
+    console.error("[redoSubmission] push notification failed:", error);
+  }
 
   return {
     message: "Submission deleted and assignment reset for redo.",

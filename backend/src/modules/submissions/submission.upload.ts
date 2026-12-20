@@ -90,10 +90,21 @@ export const acceptSubmissionUpload: RequestHandler = (req, res, next) => {
   });
 };
 
-/** Runs after multer, because multipart text fields only exist once it has parsed. */
-export const validateUploadFields: RequestHandler = validate({
+const validateUploadBody = validate({
   body: submissionUploadBodySchema,
 });
+
+/** Runs after multer, because multipart text fields only exist once it has parsed. */
+export const validateUploadFields: RequestHandler = (req, res, next) => {
+  validateUploadBody(req, res, (error?: unknown) => {
+    if (error) {
+      void removeStagedFiles(req.stagedUploads ?? []);
+      next(error);
+      return;
+    }
+    next();
+  });
+};
 
 /**
  * Remove whatever this request staged. The service moves files out of staging as

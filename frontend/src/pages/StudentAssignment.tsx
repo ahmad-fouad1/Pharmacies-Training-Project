@@ -20,6 +20,29 @@ const MAX_SUBMISSION_BYTES = 5 * 1024 * 1024;
 const MAX_IMAGES = 10;
 const SEEK_TOLERANCE_SECONDS = 1;
 
+const ALLOWED_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/jpg',
+  'image/png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+]);
+const ALLOWED_IMAGE_EXT = /\.(jpe?g|png|webp|heic|heif|avif)$/i;
+const ALLOWED_AUDIO_MIMES = new Set([
+  'audio/webm',
+  'audio/ogg',
+  'audio/mp4',
+  'audio/x-m4a',
+  'audio/m4a',
+]);
+const ALLOWED_AUDIO_EXT = /\.(webm|ogg|m4a)$/i;
+
+function normalizeMime(mime: string): string {
+  return mime.split(';')[0].trim().toLowerCase();
+}
+
 const IMAGE_MAX_EDGE = 1600;
 const IMAGE_JPEG_QUALITY = 0.75;
 /** Below this size re-encoding rarely helps; skip the canvas work. */
@@ -596,20 +619,25 @@ export default function StudentAssignment() {
     if (!files || files.length === 0) return;
     setImageBusy(true);
     try {
-      let room = MAX_IMAGES - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
+      const existingImages = existing.filter((item) => item.type === 'IMAGE').length;
+      let room =
+        MAX_IMAGES - existingImages - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
       let free = MAX_SUBMISSION_BYTES - usedBytes;
       const accepted: UploadDraft[] = [];
       for (const file of Array.from(files)) {
         if (room <= 0) {
-          show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور.`, 'error');
+          show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور إجمالًا.`, 'error');
           break;
         }
-        if (!file.type.startsWith('image/')) {
-          show(`الملف \u2068${file.name}\u2069 ليس صورة.`, 'error');
-          continue;
-        }
-        if (file.type.toLowerCase() === 'image/svg+xml') {
-          show('الصور المتجهة غير مسموح بها.', 'error');
+        const baseMime = normalizeMime(file.type);
+        const supportedImage = baseMime
+          ? ALLOWED_IMAGE_MIMES.has(baseMime)
+          : ALLOWED_IMAGE_EXT.test(file.name);
+        if (!supportedImage) {
+          show(
+            `صيغة الملف \u2068${file.name}\u2069 غير مدعومة. الصيغ المسموحة للصور: JPEG, PNG, WebP, HEIC, AVIF.`,
+            'error',
+          );
           continue;
         }
         const candidate =
@@ -645,8 +673,15 @@ export default function StudentAssignment() {
   const pickVoiceFile = (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
-    if (!file.type.startsWith('audio/')) {
-      show(`الملف \u2068${file.name}\u2069 ليس ملفًا صوتيًا.`, 'error');
+    const baseMime = normalizeMime(file.type);
+    const supportedAudio = baseMime
+      ? ALLOWED_AUDIO_MIMES.has(baseMime)
+      : ALLOWED_AUDIO_EXT.test(file.name);
+    if (!supportedAudio) {
+      show(
+        `صيغة الملف \u2068${file.name}\u2069 غير مدعومة. الصيغ المسموحة للتسجيلات الصوتية: WebM, Ogg, M4A.`,
+        'error',
+      );
       return;
     }
     if (hasVoiceUpload) {
@@ -1113,7 +1148,12 @@ export default function StudentAssignment() {
                   <div className="sp-uploader-head">
                     <span>إضافة ملفات</span>
                     <span>
-                      <bdi dir="ltr">{uploadDrafts.filter((draft) => draft.type === 'IMAGE').length}/{MAX_IMAGES}</bdi> صور
+                      <bdi dir="ltr">
+                        {existing.filter((item) => item.type === 'IMAGE').length +
+                          uploadDrafts.filter((draft) => draft.type === 'IMAGE').length}
+                        /{MAX_IMAGES}
+                      </bdi>{' '}
+                      صور
                     </span>
                   </div>
                   <div className="sp-upload-actions">
@@ -1122,7 +1162,7 @@ export default function StudentAssignment() {
                       {imageBusy ? 'جارٍ معالجة الصور…' : 'اختيار صور'}
                       <input
                         type="file"
-                        accept="image/*"
+                        accept=".jpg,.jpeg,.png,.webp,.heic,.avif,image/jpeg,image/png,image/webp,image/heic,image/avif"
                         multiple
                         hidden
                         disabled={imageBusy}
@@ -1149,7 +1189,7 @@ export default function StudentAssignment() {
                             رفع ملف صوتي
                             <input
                               type="file"
-                              accept="audio/*"
+                              accept=".webm,.ogg,.m4a,audio/webm,audio/ogg,audio/mp4"
                               hidden
                               onChange={(event) => {
                                 pickVoiceFile(event.target.files);
