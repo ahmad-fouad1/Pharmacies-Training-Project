@@ -80,10 +80,8 @@ account exists until an administrator approves it.
 Validation: phone is exactly 11 digits starting with `0`; password at least four
 characters; gender `MALE` or `FEMALE`; branch and job must exist
 (`404 BRANCH_NOT_FOUND` / `JOB_NOT_FOUND`). A phone already used by an account
-or by another pending request returns `409 ACCOUNT_ALREADY_EXISTS`. Emails are
-sent to active administrators with a link to the account-requests page
-(soft-fail — the request is still filed). → `201 { message, request,
-notification }`, where `request` is `{ id, name, phone, gender, status,
+or by another pending request returns `409 ACCOUNT_ALREADY_EXISTS`. → `201 {
+message, request }`, where `request` is `{ id, name, phone, gender, status,
 requestedAt, branch, job }`.
 
 ## Account requests — admin
@@ -788,9 +786,8 @@ validation error.
 ```
 
 Sets `role: ADMIN`, `status: ACTIVE`, and stores `email` lowercased in a single
-update — admins must have an email, because every active admin with one receives
-the new-signup notification. Status is forced to `ACTIVE` so the new admin can
-actually log in. Promotion is **one-way**: there is no demote endpoint.
+update. Status is forced to `ACTIVE` so the new admin can actually log in.
+Promotion is **one-way**: there is no demote endpoint.
 
 Two consequences worth stating plainly. Authorization re-reads the role from the
 database on every request, so **a token the user already holds grants admin

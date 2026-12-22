@@ -17,7 +17,6 @@ userRouter.post("/", async (req, res) => {
     message:
       "Account request filed successfully. An administrator will review it and activate your account.",
     request: result.request,
-    notification: result.notification,
   });
 });
 

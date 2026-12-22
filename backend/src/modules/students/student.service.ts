@@ -58,6 +58,16 @@ export async function listStudents(
   viewer: RosterViewer,
 ) {
   const where = studentWhere(filter);
+  if (filter.role === "ADMIN") {
+    if (viewer.role !== "ADMIN") {
+      throw new AppError(
+        403,
+        "FORBIDDEN",
+        "Only administrators can list administrator accounts.",
+      );
+    }
+    where.role = "ADMIN";
+  }
   // A manager's roster is their branch; a branchId in the query never widens it.
   if (viewer.role === "MANAGER") where.branchId = viewer.branchId;
 
@@ -77,7 +87,7 @@ export async function listStudents(
 
 export async function activateStudent(id: string) {
   const student = await prisma.user.findUnique({
-    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    where: { id },
     select: { ...studentSelect, status: true },
   });
   if (!student) {
@@ -102,21 +112,24 @@ export async function activateStudent(id: string) {
     select: studentSelect,
   });
 
-  // Re-activation re-runs auto-assign; assignPathToStudents is idempotent, so
-  // courses the learner already has are left untouched and only new ones notify.
-  await autoAssignPathsToUser(updated.id, {
-    gender: updated.gender,
-    jobId: updated.job.id,
-  }).catch((error) => {
-    console.error(`[auto-assign] Failed after activating student ${id}:`, error);
-  });
+  // Re-activation re-runs auto-assign for learners; assignPathToStudents is
+  // idempotent, so courses the learner already has are left untouched and only
+  // new ones notify.
+  if (isLearnerRole(updated.role)) {
+    await autoAssignPathsToUser(updated.id, {
+      gender: updated.gender,
+      jobId: updated.job.id,
+    }).catch((error) => {
+      console.error(`[auto-assign] Failed after activating student ${id}:`, error);
+    });
+  }
 
   return updated;
 }
 
 export async function inactivateStudent(id: string) {
   const student = await prisma.user.findUnique({
-    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    where: { id },
     select: { id: true, status: true },
   });
   if (!student) {
@@ -223,7 +236,7 @@ export async function setStudentRole(id: string, role: StudentRoleInput["role"])
 
 export async function deleteStudent(id: string) {
   const student = await prisma.user.findUnique({
-    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    where: { id },
     select: {
       id: true,
       accountRequest: { select: { id: true } },
@@ -260,7 +273,10 @@ export async function deleteStudent(id: string) {
 
 export async function getStudentById(id: string, viewer: RosterViewer) {
   const student = await prisma.user.findUnique({
-    where: { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
+    where:
+      viewer.role === "ADMIN"
+        ? { id }
+        : { id, role: { in: [...LEARNER_PRISMA_ROLES] } },
     select: { ...studentSelect, branchId: true },
   });
   // An id outside a manager's branch reads as missing, the same as a typo.
@@ -385,9 +401,8 @@ export async function updateStudentEmail(studentId: string, email: string) {
 }
 
 /**
- * Admin password reset - sets a new password for a learner account (student or
- * branch manager) without requiring a token. Administrators must use the emailed
- * reset flow instead, so one admin cannot silently take over a peer account.
+ * Admin password reset - sets a new password for a user account without
+ * requiring a token.
  */
 export async function adminResetPassword(userId: string, newPassword: string) {
   if (newPassword.length < 8 || newPassword.length > 128) {
@@ -405,14 +420,6 @@ export async function adminResetPassword(userId: string, newPassword: string) {
 
   if (!user) {
     throw new AppError(404, "USER_NOT_FOUND", "The user was not found.");
-  }
-
-  if (!isLearnerRole(user.role)) {
-    throw new AppError(
-      403,
-      "ADMIN_RESET_NOT_ALLOWED",
-      "Passwords can only be reset for learner accounts.",
-    );
   }
 
   const passwordHash = await hashPassword(newPassword);

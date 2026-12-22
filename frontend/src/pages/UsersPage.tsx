@@ -23,7 +23,7 @@ import type {
 const PAGE_SIZE = 10;
 const AVATAR_TONES = ['avatar-peach', 'avatar-sage', 'avatar-rose'];
 
-type Tab = 'directory' | 'requests';
+type Tab = 'directory' | 'admins' | 'requests';
 type StatusFilter = 'ALL' | UserStatus;
 
 const STATUS_FILTERS: Array<{ value: StatusFilter; label: string }> = [
@@ -110,6 +110,12 @@ export default function UsersPage() {
     INACTIVE: 0,
     SUSPENDED: 0,
   });
+  const [adminCounts, setAdminCounts] = useState<Record<StatusFilter, number>>({
+    ALL: 0,
+    ACTIVE: 0,
+    INACTIVE: 0,
+    SUSPENDED: 0,
+  });
 
   const [reqStatus, setReqStatus] = useState<AccountRequestStatus>('PENDING_APPROVAL');
   const [requests, setRequests] = useState<AccountRequestItem[]>([]);
@@ -190,6 +196,31 @@ export default function UsersPage() {
     };
   }, [reload]);
 
+  /* Admin counts per status. */
+  useEffect(() => {
+    if (!isAdmin) return;
+    let cancelled = false;
+    Promise.all([
+      api.listStudents({ role: 'ADMIN', pageSize: 1 }),
+      api.listStudents({ role: 'ADMIN', status: 'ACTIVE', pageSize: 1 }),
+      api.listStudents({ role: 'ADMIN', status: 'INACTIVE', pageSize: 1 }),
+      api.listStudents({ role: 'ADMIN', status: 'SUSPENDED', pageSize: 1 }),
+    ])
+      .then(([all, active, inactive, suspended]) => {
+        if (cancelled) return;
+        setAdminCounts({
+          ALL: all.meta.total,
+          ACTIVE: active.meta.total,
+          INACTIVE: inactive.meta.total,
+          SUSPENDED: suspended.meta.total,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [isAdmin, reload]);
+
   /* Debounced directory search. */
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -200,11 +231,13 @@ export default function UsersPage() {
   }, [searchInput]);
 
   useEffect(() => {
+    if (tab !== 'directory' && tab !== 'admins') return;
     let cancelled = false;
     setLoading(true);
     setError('');
     api
       .listStudents({
+        role: tab === 'admins' ? 'ADMIN' : undefined,
         status: statusFilter === 'ALL' ? undefined : statusFilter,
         search: search || undefined,
         page,
@@ -226,7 +259,7 @@ export default function UsersPage() {
     return () => {
       cancelled = true;
     };
-  }, [statusFilter, search, page, reload]);
+  }, [tab, statusFilter, search, page, reload]);
 
   /* Account requests list. */
   const loadRequests = useCallback(async (status: AccountRequestStatus, targetPage: number) => {
@@ -563,6 +596,7 @@ export default function UsersPage() {
   const start = (page - 1) * PAGE_SIZE;
   const reqTotal = reqMeta?.total ?? 0;
   const reqPageCount = Math.max(1, reqMeta?.pageCount ?? 1);
+  const activeCounts = tab === 'admins' ? adminCounts : counts;
 
   return (
     <>
@@ -626,10 +660,31 @@ export default function UsersPage() {
             onClick={() => {
               setTab('directory');
               setCoursesTarget(null);
+              setPage(1);
+              setStatusFilter('ALL');
+              setSearchInput('');
+              setSearch('');
             }}
           >
             <Icon name="users" />
             دليل المستخدمين <span className="up-tab-count">{counts.ALL}</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={tab === 'admins'}
+            className={`up-tab${tab === 'admins' ? ' is-active' : ''}`}
+            onClick={() => {
+              setTab('admins');
+              setCoursesTarget(null);
+              setPage(1);
+              setStatusFilter('ALL');
+              setSearchInput('');
+              setSearch('');
+            }}
+          >
+            <Icon name="shield" />
+            المديرون <span className="up-tab-count">{adminCounts.ALL}</span>
           </button>
           <button
             type="button"
@@ -657,8 +712,11 @@ export default function UsersPage() {
         </div>
       )}
 
-      {tab === 'directory' ? (
-        <section className="course-panel" aria-label="دليل المستخدمين">
+      {tab === 'directory' || tab === 'admins' ? (
+        <section
+          className="course-panel"
+          aria-label={tab === 'admins' ? 'المديرون' : 'دليل المستخدمين'}
+        >
           <div className="course-toolbar">
             <div className="course-filters" role="group" aria-label="تصفية المستخدمين حسب الحالة">
               {STATUS_FILTERS.map((filter) => {
@@ -674,7 +732,7 @@ export default function UsersPage() {
                       setPage(1);
                     }}
                   >
-                    {filter.label} <span>{counts[filter.value]}</span>
+                    {filter.label} <span>{activeCounts[filter.value]}</span>
                   </button>
                 );
               })}
@@ -729,6 +787,9 @@ export default function UsersPage() {
                             {student.role === 'MANAGER' && (
                               <em className="up-role-tag">مدير الفرع</em>
                             )}
+                            {student.role === 'ADMIN' && (
+                              <em className="up-role-tag">مدير النظام</em>
+                            )}
                           </span>
                           <span className="up-joined">
                             <Icon name="calendar" />
@@ -748,14 +809,16 @@ export default function UsersPage() {
                         <span className={`up-status up-status-${status.tone}`}>{status.label}</span>
                       </div>
                       <div className="up-actions">
-                        <Link
-                          className="course-action action-profile"
-                          to={`/users/${student.id}/profile`}
-                        >
-                          <Icon name="activity" />
-                          <span>الإحصائيات</span>
-                        </Link>
-                        {isAdmin && (
+                        {student.role !== 'ADMIN' && (
+                          <Link
+                            className="course-action action-profile"
+                            to={`/users/${student.id}/profile`}
+                          >
+                            <Icon name="activity" />
+                            <span>الإحصائيات</span>
+                          </Link>
+                        )}
+                        {isAdmin && student.role !== 'ADMIN' && (
                           <button
                             type="button"
                             className="course-action action-courses"
@@ -1011,6 +1074,9 @@ export default function UsersPage() {
                   {detail.role === 'MANAGER' && (
                     <span className="up-role-tag">مدير الفرع</span>
                   )}
+                  {detail.role === 'ADMIN' && (
+                    <span className="up-role-tag">مدير النظام</span>
+                  )}
                 </div>
               </div>
 
@@ -1083,14 +1149,16 @@ export default function UsersPage() {
                       بيانات الحساب
                     </h3>
                     <div className="up-dialog-section-grid">
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        onClick={openEmailDialog}
-                      >
-                        <Icon name="edit" />
-                        {detail.email ? 'تغيير البريد الإلكتروني' : 'إضافة بريد إلكتروني'}
-                      </button>
+                      {detail.role !== 'ADMIN' && (
+                        <button
+                          type="button"
+                          className="button button-outline"
+                          onClick={openEmailDialog}
+                        >
+                          <Icon name="edit" />
+                          {detail.email ? 'تغيير البريد الإلكتروني' : 'إضافة بريد إلكتروني'}
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="button button-outline"
@@ -1102,36 +1170,38 @@ export default function UsersPage() {
                     </div>
                   </section>
 
-                  <section className="up-dialog-section">
-                    <h3 className="up-dialog-section-title">
-                      <Icon name="shield" />
-                      الصلاحيات
-                    </h3>
-                    <div className="up-dialog-section-grid">
-                      <button
-                        type="button"
-                        className="button button-outline"
-                        disabled={busyId === detail.id}
-                        onClick={() =>
-                          void setLearnerRole(
-                            detail,
-                            detail.role === 'MANAGER' ? 'STUDENT' : 'MANAGER',
-                          )
-                        }
-                      >
+                  {detail.role !== 'ADMIN' && (
+                    <section className="up-dialog-section">
+                      <h3 className="up-dialog-section-title">
                         <Icon name="shield" />
-                        {detail.role === 'MANAGER' ? 'تعيين كمتدرّب' : 'تعيين كمدير الفرع'}
-                      </button>
-                      <button
-                        type="button"
-                        className="button button-promote"
-                        onClick={openPromote}
-                      >
-                        <Icon name="shield" />
-                        ترقية إلى مدير النظام
-                      </button>
-                    </div>
-                  </section>
+                        الصلاحيات
+                      </h3>
+                      <div className="up-dialog-section-grid">
+                        <button
+                          type="button"
+                          className="button button-outline"
+                          disabled={busyId === detail.id}
+                          onClick={() =>
+                            void setLearnerRole(
+                              detail,
+                              detail.role === 'MANAGER' ? 'STUDENT' : 'MANAGER',
+                            )
+                          }
+                        >
+                          <Icon name="shield" />
+                          {detail.role === 'MANAGER' ? 'تعيين كمتدرّب' : 'تعيين كمدير الفرع'}
+                        </button>
+                        <button
+                          type="button"
+                          className="button button-promote"
+                          onClick={openPromote}
+                        >
+                          <Icon name="shield" />
+                          ترقية إلى مدير النظام
+                        </button>
+                      </div>
+                    </section>
+                  )}
 
                   <section className="up-dialog-section up-dialog-section-danger">
                     <h3 className="up-dialog-section-title">

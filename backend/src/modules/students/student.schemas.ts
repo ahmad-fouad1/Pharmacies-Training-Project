@@ -20,6 +20,7 @@ export const studentFilterSchema = paginationQuerySchema.extend({
   jobId: idSegment.optional(),
   gender: z.enum(STUDENT_GENDERS).optional(),
   status: z.enum(STUDENT_STATUSES).optional(),
+  role: z.enum(["ADMIN"]).optional(),
 });
 export type StudentFilterQuery = z.infer<typeof studentFilterSchema>;
 

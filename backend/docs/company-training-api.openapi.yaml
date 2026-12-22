@@ -67,9 +67,7 @@ paths:
       summary: Register a student account
       description: >-
         Public. Files a student account request (status PENDING_APPROVAL) — no
-        user account is created yet. Every ACTIVE administrator with an email
-        address is notified with a link to the account-accepting page; the
-        notification never fails the registration (soft-fail).
+        user account is created yet.
       security: []
       requestBody:
         required: true
@@ -98,7 +96,7 @@ paths:
               jobId: job_01
       responses:
         '201':
-          description: Request filed and administrators notified (best effort). No user account exists yet.
+          description: Request filed. No user account exists yet.
           content:
             application/json:
               schema:
@@ -106,8 +104,7 @@ paths:
                 properties:
                   message: { type: string }
                   request: { $ref: '#/components/schemas/AccountRequestItem' }
-                  notification: { $ref: '#/components/schemas/NotificationResult' }
-                required: [message, request, notification]
+                required: [message, request]
         '400':
           description: VALIDATION_ERROR (name/phone/password/gender rules or missing ids).
           content:
@@ -2858,14 +2855,6 @@ components:
         id: { type: string }
         name: { type: string }
       required: [id, name]
-    NotificationResult:
-      type: object
-      properties:
-        sent: { type: boolean }
-        sentCount: { type: integer }
-        recipientCount: { type: integer }
-        warning: { type: string, nullable: true }
-      required: [sent, sentCount, recipientCount]
     AuthUser:
       type: object
       properties:

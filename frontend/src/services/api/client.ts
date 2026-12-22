@@ -162,6 +162,7 @@ export interface StudentListQuery {
   jobId?: string;
   gender?: Gender;
   status?: UserStatus;
+  role?: 'ADMIN';
   page?: number;
   pageSize?: number;
 }

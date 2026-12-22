@@ -1,8 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { Gender } from "@prisma/client";
 
-import { env } from "../../config/env";
-import { sendEmail, escapeHtml } from "../../lib/mailer";
 import { hashPassword } from "../../lib/password";
 import { prisma } from "../../lib/prisma";
 import type { ApiRole } from "../../lib/roles";
@@ -117,22 +115,7 @@ export async function createUser(input: unknown) {
     },
   });
 
-  // Registration succeeds even when the SMTP service is temporarily down.
-  let notification;
-  try {
-    notification = await notifyActiveAdmins(request);
-  } catch (error) {
-    console.error("Administrator account notification failed:", error);
-    notification = {
-      sent: false,
-      sentCount: 0,
-      recipientCount: 0,
-      warning:
-        "The account request was filed, but the administrator notification could not be sent.",
-    };
-  }
-
-  return { request, notification };
+  return { request };
 }
 
 /**
@@ -165,78 +148,4 @@ export async function getUserProfile(
   ]);
 
   return { user, dashboard, stats };
-}
-
-async function notifyActiveAdmins(request: { name: string; phone: string }) {
-  const admins = await prisma.user.findMany({
-    where: {
-      role: "ADMIN",
-      status: "ACTIVE",
-      email: { not: null },
-    },
-    select: { email: true },
-  });
-
-  const recipients = [
-    ...new Set(
-      admins
-        .map((admin) => admin.email)
-        .filter((email): email is string => Boolean(email?.trim())),
-    ),
-  ];
-
-  if (recipients.length === 0) {
-    return {
-      sent: false,
-      sentCount: 0,
-      recipientCount: 0,
-      warning: "No active administrator email address is configured.",
-    };
-  }
-
-  const reviewUrl = new URL("/admin/account-requests", env.FRONTEND_BASE_URL).toString();
-  const safeName = escapeHtml(request.name);
-  const safePhone = escapeHtml(request.phone);
-  const safeUrl = escapeHtml(reviewUrl);
-  const subject = "طلب حساب متدرّب جديد بانتظار الموافقة";
-  const text = [
-    "يوجد طلب تسجيل حساب متدرّب جديد بانتظار الموافقة.",
-    `الاسم: ${request.name}`,
-    `رقم الهاتف: ${request.phone}`,
-    `صفحة طلبات إنشاء الحسابات: ${reviewUrl}`,
-    "فتح الرابط لا يعني الموافقة على الطلب.",
-  ].join("\n");
-  const html = `
-    <div dir="rtl" lang="ar">
-      <h2>طلب حساب متدرّب جديد بانتظار الموافقة</h2>
-      <p>قام متدرّب بإنشاء حساب وينتظر الموافقة عليه.</p>
-      <p><strong>الاسم:</strong> ${safeName}</p>
-      <p><strong>رقم الهاتف:</strong> ${safePhone}</p>
-      <p><a href="${safeUrl}">فتح طلبات إنشاء الحسابات</a></p>
-      <p>فتح هذا الرابط لا يعني الموافقة على الطلب.</p>
-    </div>
-  `;
-
-  const results = await Promise.allSettled(
-    recipients.map((to) => sendEmail({ to, subject, text, html })),
-  );
-  const sentCount = results.filter((result) => result.status === "fulfilled").length;
-
-  if (sentCount !== recipients.length) {
-    console.error(
-      "Some administrator notification emails failed:",
-      results
-        .filter((result): result is PromiseRejectedResult => result.status === "rejected")
-        .map((result) => result.reason),
-    );
-  }
-
-  return {
-    sent: sentCount > 0,
-    sentCount,
-    recipientCount: recipients.length,
-    ...(sentCount === 0
-      ? { warning: "Email notification failed for all administrators." }
-      : {}),
-  };
 }
