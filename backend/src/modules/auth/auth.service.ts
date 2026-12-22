@@ -78,10 +78,37 @@ export async function login(input: unknown) {
 
   // Keep the failure message generic so account existence is not exposed.
   if (!user || !passwordMatches) {
+    if (env.NODE_ENV !== "test") {
+      const identifier = phone || email;
+      const invisibleChars = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+      console.warn("[auth:login] failed", {
+        reason: !user ? "USER_NOT_FOUND" : "PASSWORD_MISMATCH",
+        loginType: phone ? "phone" : "email",
+        identifier,
+        userFound: Boolean(user),
+        userId: user?.id ?? null,
+        userStatus: user?.status ?? null,
+        userUpdatedAt: user?.updatedAt ? user.updatedAt.toISOString() : null,
+        hashPrefix: user?.passwordHash ? user.passwordHash.slice(0, 7) : null,
+        passwordLength: password.length,
+        hasOuterWhitespace: password !== password.trim(),
+        hasInvisibleChars:
+          invisibleChars.test(password) || invisibleChars.test(identifier),
+      });
+    }
     throw new AppError(401, "INVALID_CREDENTIALS", "Invalid login credentials.");
   }
 
   if (user.status !== "ACTIVE") {
+    if (env.NODE_ENV !== "test") {
+      console.warn("[auth:login] blocked", {
+        reason: "ACCOUNT_NOT_ACTIVE",
+        userId: user.id,
+        userStatus: user.status,
+        loginType: phone ? "phone" : "email",
+        identifier: phone || email,
+      });
+    }
     throw new AppError(
       403,
       "ACCOUNT_NOT_ACTIVE",
