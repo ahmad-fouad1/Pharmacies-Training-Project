@@ -65,6 +65,9 @@ export default function SignInPage() {
                   type="text"
                   dir="auto"
                   autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder="you@pharmacy.com أو 01012345678"
                   value={identifier}
                   onChange={(event) => setIdentifier(event.target.value)}
@@ -87,6 +90,9 @@ export default function SignInPage() {
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="current-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder="أدخل كلمة المرور"
                   value={password}
                   onChange={(event) => setPassword(event.target.value)}

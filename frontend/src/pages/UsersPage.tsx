@@ -1434,6 +1434,10 @@ export default function UsersPage() {
             <input
               id="user-new-password"
               type="password" dir="auto"
+              autoComplete="new-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
               placeholder="أدخل كلمة المرور الجديدة"
@@ -1447,6 +1451,10 @@ export default function UsersPage() {
             <input
               id="user-confirm-password"
               type="password" dir="auto"
+              autoComplete="new-password"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
               value={confirmPassword}
               onChange={(e) => setConfirmPassword(e.target.value)}
               placeholder="أعد إدخال كلمة المرور الجديدة"

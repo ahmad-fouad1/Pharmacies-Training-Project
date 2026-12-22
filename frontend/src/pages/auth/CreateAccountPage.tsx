@@ -203,7 +203,7 @@ export default function CreateAccountPage() {
                   type="tel"
                   inputMode="tel"
                   dir="auto"
-                  autoComplete="tel"
+                  autoComplete="username"
                   placeholder="01012345678"
                   value={form.phone}
                   onChange={(event) =>
@@ -307,6 +307,9 @@ export default function CreateAccountPage() {
                   name="password"
                   type={showPassword ? 'text' : 'password'}
                   autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
                   placeholder="8 أحرف على الأقل"
                   minLength={8}
                   maxLength={128}

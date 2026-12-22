@@ -99,6 +99,9 @@ export default function ResetPasswordPage() {
                       name="password"
                       type={showNewPassword ? 'text' : 'password'}
                       autoComplete="new-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder="8 أحرف على الأقل"
                       minLength={8}
                       value={password}
@@ -125,6 +128,9 @@ export default function ResetPasswordPage() {
                       name="confirmPassword"
                       type={showConfirmPassword ? 'text' : 'password'}
                       autoComplete="new-password"
+                      autoCapitalize="none"
+                      autoCorrect="off"
+                      spellCheck={false}
                       placeholder="أعد كتابة كلمة المرور الجديدة"
                       minLength={8}
                       value={confirmPassword}
