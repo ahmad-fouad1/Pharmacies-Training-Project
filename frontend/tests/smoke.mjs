@@ -448,9 +448,11 @@ for (const file of files(path.join(root, '../backend/src')).filter((f) => f.ends
   visit(source);
 }
 
+const eventsModuleUrl = `data:text/javascript;base64,${Buffer.from('export function notifyUnauthorized() {}').toString('base64')}`;
 const clientModule = ts.transpileModule(apiClient, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
 }).outputText
+  .replace("'../../lib/events'", JSON.stringify(eventsModuleUrl))
   .replace("'./errorMessages.ar'", JSON.stringify(errorModuleUrl))
   .replace('import.meta.env.VITE_API_URL', "'/api/v1'");
 const originalFetch = globalThis.fetch;

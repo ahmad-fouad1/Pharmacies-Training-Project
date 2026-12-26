@@ -1355,6 +1355,15 @@ video[controls="false"]::-webkit-media-controls-seek-forward-button {
 .sp-record-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--white); animation: sp-pulse 1s ease-in-out infinite; }
 @keyframes sp-pulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
 .sp-draft-list { margin-top: 11px; }
+.sp-file-row.is-uploading { border-style: dashed; border-color: #E9CBB5; background: #FFFBF7; }
+.sp-file-row.is-failed { border-color: #F0C7B9; background: #FDF4F0; }
+.sp-file-row.is-failed .sp-file-copy span { color: #A1472E; font-weight: 700; }
+.sp-draft-actions { display: inline-flex; align-items: center; gap: 4px; }
+.sp-retry-button { min-width: 0; padding: 0 9px; gap: 4px; color: var(--brown); background: #FFF5EE; border: 1px solid #E9CBB5; font-size: 10px; font-weight: 700; }
+.sp-retry-button:hover:not(:disabled) { background: #FDEADE; border-color: #E2B08F; }
+.sp-retry-button .icon { width: 13px; height: 13px; }
+.sp-upload-hint { display: flex; align-items: flex-start; gap: 7px; margin: 10px 0 0; color: #7C8480; font-size: 10px; line-height: 1.5; }
+.sp-upload-hint .icon { width: 14px; height: 14px; flex: 0 0 auto; margin-top: 1px; color: #9A9D97; }
 .sp-replace-warning { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 10px 12px; border: 1px solid #F0D5CB; border-radius: 11px; background: #FDF3EE; color: #A1472E; font-size: 10.5px; line-height: 1.5; }
 .sp-replace-warning .icon { width: 15px; height: 15px; flex: 0 0 auto; }
 .sp-submit-button { width: 100%; margin-top: 12px; }

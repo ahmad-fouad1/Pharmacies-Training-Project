@@ -1,8 +1,10 @@
 import { createReadStream } from "node:fs";
 import fs from "node:fs/promises";
+import path from "node:path";
 
 import { Router, type Request, type Response } from "express";
 
+import { MIME_BY_EXTENSION } from "../../lib/storage";
 import { authenticate } from "../../middleware/auth";
 import { sequence } from "../../middleware/compose";
 import { requireRole } from "../../middleware/requireRole";
@@ -199,7 +201,10 @@ async function sendAttachmentStream(
     );
   }
 
-  res.setHeader("Content-Type", attachment.mimeType);
+  const ext = path.extname(attachment.absolutePath).slice(1).toLowerCase();
+  const contentType = MIME_BY_EXTENSION[ext] ?? attachment.mimeType;
+
+  res.setHeader("Content-Type", contentType);
   res.setHeader(
     "Content-Disposition",
     buildContentDisposition(attachment.fileName),

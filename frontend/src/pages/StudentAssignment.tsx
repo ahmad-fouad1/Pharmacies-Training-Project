@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 
-import { api } from '../services/api/client';
+import { api, ApiError } from '../services/api/client';
 import TimedQuestionModal, { MAX_TIMED_ATTEMPTS } from '../features/courses/TimedQuestionModal';
 import { Icon } from '../components/ui/Icons';
 import { useToast } from '../components/ui/Toast';
@@ -36,8 +36,36 @@ const ALLOWED_AUDIO_MIMES = new Set([
   'audio/mp4',
   'audio/x-m4a',
   'audio/m4a',
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/x-wav',
+  'audio/wave',
 ]);
-const ALLOWED_AUDIO_EXT = /\.(webm|ogg|m4a)$/i;
+const ALLOWED_AUDIO_EXT = /\.(webm|ogg|m4a|mp4|mp3|wav)$/i;
+
+const RECORDER_MIME_CANDIDATES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/ogg;codecs=opus',
+  'audio/mp4',
+];
+
+function preferredRecorderMimeType(): string | undefined {
+  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
+    return undefined;
+  }
+  return RECORDER_MIME_CANDIDATES.find((candidate) => MediaRecorder.isTypeSupported(candidate));
+}
+
+const PERMANENT_UPLOAD_ERROR_CODES = new Set([
+  'INVALID_ATTACHMENT_CONTENT',
+  'ATTACHMENT_TOO_LARGE',
+  'VOICE_ALREADY_UPLOADED',
+  'SUBMISSION_ALREADY_REVIEWED',
+  'VALIDATION_ERROR',
+  'ASSIGNMENT_NOT_IN_PROGRESS',
+]);
 
 function normalizeMime(mime: string): string {
   return mime.split(';')[0].trim().toLowerCase();
@@ -71,6 +99,7 @@ interface UploadDraft {
   /** Held as a Blob so the browser can stream it; no base64 in memory or JSON. */
   file: Blob;
   durationSeconds?: number;
+  status: 'uploading' | 'failed';
 }
 
 function localId() {
@@ -81,17 +110,66 @@ function localId() {
   return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
 
+async function decodeImageSource(
+  file: File,
+): Promise<{ source: CanvasImageSource; width: number; height: number; cleanup: () => void }> {
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
+      return {
+        source: bitmap,
+        width: bitmap.width,
+        height: bitmap.height,
+        cleanup: () => bitmap.close(),
+      };
+    } catch {
+      try {
+        const bitmap = await createImageBitmap(file);
+        return {
+          source: bitmap,
+          width: bitmap.width,
+          height: bitmap.height,
+          cleanup: () => bitmap.close(),
+        };
+      } catch {
+        // Fall through to HTMLImageElement decoding.
+      }
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const element = new Image();
+      element.onload = () => resolve(element);
+      element.onerror = () => reject(new Error('Image decode failed'));
+      element.src = objectUrl;
+    });
+    return {
+      source: img,
+      width: img.naturalWidth || img.width,
+      height: img.naturalHeight || img.height,
+      cleanup: () => URL.revokeObjectURL(objectUrl),
+    };
+  } catch (err) {
+    URL.revokeObjectURL(objectUrl);
+    throw err;
+  }
+}
+
 /**
  * Downscale + re-encode an image draft as JPEG so photos of notes fit the
  * submission budget. Returns the original file when compression can't shrink it.
  */
 async function compressImage(file: File): Promise<File> {
-  let bitmap: ImageBitmap | null = null;
+  let cleanup: (() => void) | null = null;
   try {
-    bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
-    const scale = Math.min(1, IMAGE_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-    const width = Math.max(1, Math.round(bitmap.width * scale));
-    const height = Math.max(1, Math.round(bitmap.height * scale));
+    const decoded = await decodeImageSource(file);
+    cleanup = decoded.cleanup;
+    if (decoded.width <= 0 || decoded.height <= 0) return file;
+    const scale = Math.min(1, IMAGE_MAX_EDGE / Math.max(decoded.width, decoded.height));
+    const width = Math.max(1, Math.round(decoded.width * scale));
+    const height = Math.max(1, Math.round(decoded.height * scale));
     const canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -100,7 +178,7 @@ async function compressImage(file: File): Promise<File> {
     // JPEG has no alpha channel; white matches the page background.
     context.fillStyle = '#FFFFFF';
     context.fillRect(0, 0, width, height);
-    context.drawImage(bitmap, 0, 0, width, height);
+    context.drawImage(decoded.source, 0, 0, width, height);
     const blob = await new Promise<Blob | null>((resolve) =>
       canvas.toBlob(resolve, 'image/jpeg', IMAGE_JPEG_QUALITY),
     );
@@ -110,7 +188,7 @@ async function compressImage(file: File): Promise<File> {
   } catch {
     return file;
   } finally {
-    bitmap?.close();
+    cleanup?.();
   }
 }
 
@@ -173,14 +251,16 @@ export default function StudentAssignment() {
   const [imageBusy, setImageBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [saving, setSaving] = useState(false);
   const [removingId, setRemovingId] = useState('');
   const [recording, setRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
+  const startingMicRef = useRef(false);
   const secondsRef = useRef(0);
   const timerRef = useRef<number | undefined>(undefined);
+  const activeAssignmentIdRef = useRef(id);
+  const uploadQueueRef = useRef<Promise<void>>(Promise.resolve());
 
   // Timed question state
   const [activeTimedQuestion, setActiveTimedQuestion] = useState<StudentQuestion | null>(null);
@@ -227,6 +307,7 @@ export default function StudentAssignment() {
   }, []);
 
   useEffect(() => {
+    activeAssignmentIdRef.current = id;
     if (!id) return;
     // Switching lessons keeps this component instance alive, so the previous lesson's
     // queue, lock state and staged files must not carry over into the next one.
@@ -235,14 +316,26 @@ export default function StudentAssignment() {
     attemptsRef.current = new Map();
     resumeAfterRef.current = false;
     videoEndedPingRef.current = false;
+    startingMicRef.current = false;
     setActiveTimedQuestion(null);
     setTimedAttempt(1);
     setCompletion(null);
     setUploadDrafts([]);
     window.clearInterval(timerRef.current);
     timerRef.current = undefined;
-    recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
-    recorderRef.current = null;
+    if (recorderRef.current) {
+      recorderRef.current.onstop = null;
+      recorderRef.current.ondataavailable = null;
+      recorderRef.current.stream.getTracks().forEach((track) => track.stop());
+      if (recorderRef.current.state !== 'inactive') {
+        try {
+          recorderRef.current.stop();
+        } catch {
+          // Ignore stop errors during cleanup.
+        }
+      }
+      recorderRef.current = null;
+    }
     setRecording(false);
     setRecordingSeconds(0);
     // The old iframe is already gone; nulling lets the next one attach a fresh player.
@@ -257,8 +350,21 @@ export default function StudentAssignment() {
 
   useEffect(
     () => () => {
+      activeAssignmentIdRef.current = '';
       window.clearInterval(timerRef.current);
-      recorderRef.current?.stream.getTracks().forEach((track) => track.stop());
+      if (recorderRef.current) {
+        recorderRef.current.onstop = null;
+        recorderRef.current.ondataavailable = null;
+        recorderRef.current.stream.getTracks().forEach((track) => track.stop());
+        if (recorderRef.current.state !== 'inactive') {
+          try {
+            recorderRef.current.stop();
+          } catch {
+            // Ignore stop errors on unmount.
+          }
+        }
+        recorderRef.current = null;
+      }
     },
     [],
   );
@@ -511,6 +617,17 @@ export default function StudentAssignment() {
   const existing = detail.submission.attachments;
   const hasImageUpload = existing.some((attachment) => attachment.type === 'IMAGE');
   const hasVoiceUpload = existing.some((attachment) => attachment.type === 'VOICE');
+  const hasVoiceDraft = uploadDrafts.some((draft) => draft.type === 'VOICE');
+  const voiceUploading = uploadDrafts.some(
+    (draft) => draft.type === 'VOICE' && draft.status === 'uploading',
+  );
+  const imageUploading =
+    imageBusy ||
+    uploadDrafts.some((draft) => draft.type === 'IMAGE' && draft.status === 'uploading');
+  const isUploading = imageBusy || uploadDrafts.some((draft) => draft.status === 'uploading');
+  const totalImageCount =
+    existing.filter((item) => item.type === 'IMAGE').length +
+    uploadDrafts.filter((draft) => draft.type === 'IMAGE').length;
   // The 5 MB budget belongs to the whole submission, not to one request, so
   // already-stored files count against it too.
   const storedBytes = existing.reduce((total, item) => total + item.fileSizeBytes, 0);
@@ -540,9 +657,104 @@ export default function StudentAssignment() {
     }
   };
 
+  const enqueueUpload = (assignmentId: string, drafts: UploadDraft[]): Promise<boolean> => {
+    if (drafts.length === 0) return Promise.resolve(true);
+
+    const draftIds = new Set(drafts.map((draft) => draft.id));
+    const payload: SubmissionAttachmentInput[] = drafts.map((draft) => ({
+      type: draft.type,
+      mimeType: draft.mimeType,
+      fileName: draft.fileName,
+      ...(draft.durationSeconds ? { durationSeconds: draft.durationSeconds } : {}),
+      file: draft.file,
+    }));
+
+    const run = async (): Promise<boolean> => {
+      if (activeAssignmentIdRef.current !== assignmentId) return false;
+      try {
+        let result;
+        try {
+          result = await api.submitMyAssignment(assignmentId, payload);
+        } catch (firstErr) {
+          if (firstErr instanceof ApiError && firstErr.code === 'DUPLICATE_RESOURCE') {
+            result = await api.submitMyAssignment(assignmentId, payload);
+          } else {
+            throw firstErr;
+          }
+        }
+
+        if (activeAssignmentIdRef.current !== assignmentId) return false;
+
+        setUploadDrafts((current) => current.filter((item) => !draftIds.has(item.id)));
+        setCompletion(null);
+        setDetail((current) =>
+          current && current.id === assignmentId
+            ? {
+                ...current,
+                submission: {
+                  submitted: true,
+                  status: result.submission.status,
+                  submittedAt: result.submission.submittedAt,
+                  attachments: result.submission.attachments,
+                  review: result.submission.review,
+                },
+              }
+            : current,
+        );
+
+        const successMessage =
+          drafts.length === 1 && drafts[0].type === 'VOICE'
+            ? 'تم رفع التسجيل الصوتي وحفظه.'
+            : drafts.length === 1
+              ? 'تم رفع الصورة وحفظها.'
+              : 'تم رفع الملفات وحفظها.';
+        show(successMessage);
+        notifyDataChanged();
+        return true;
+      } catch (err) {
+        if (activeAssignmentIdRef.current !== assignmentId) return false;
+        const isPermanent =
+          err instanceof ApiError && PERMANENT_UPLOAD_ERROR_CODES.has(err.code);
+        if (isPermanent) {
+          setUploadDrafts((current) => current.filter((item) => !draftIds.has(item.id)));
+        } else {
+          setUploadDrafts((current) =>
+            current.map((item) =>
+              draftIds.has(item.id) ? { ...item, status: 'failed' } : item,
+            ),
+          );
+        }
+        show(err instanceof Error ? err.message : 'تعذّر رفع الملف.', 'error');
+        return false;
+      }
+    };
+
+    const next = uploadQueueRef.current.then(run, run);
+    uploadQueueRef.current = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+
+  const retryFailedDrafts = (draftId?: string): Promise<boolean> => {
+    const targets = uploadDrafts.filter(
+      (item) => item.status === 'failed' && (!draftId || item.id === draftId),
+    );
+    if (targets.length === 0) return Promise.resolve(true);
+    const targetIds = new Set(targets.map((item) => item.id));
+    const refreshed = targets.map((item) => ({ ...item, status: 'uploading' as const }));
+    setUploadDrafts((current) =>
+      current.map((item) => (targetIds.has(item.id) ? { ...item, status: 'uploading' } : item)),
+    );
+    return enqueueUpload(detail.id, refreshed);
+  };
+
   const addVoiceBlob = (blob: Blob, durationSeconds: number) => {
-    // A new recording replaces the draft one, so only the images held back
-    // reduce the space available to it.
+    if (blob.size === 0) {
+      show('لم يتم التقاط أي صوت. حاول التسجيل مرة أخرى.', 'error');
+      return;
+    }
     const imageBytes = uploadDrafts
       .filter((item) => item.type === 'IMAGE')
       .reduce((total, item) => total + item.file.size, 0);
@@ -555,21 +767,23 @@ export default function StudentAssignment() {
       return;
     }
     const mimeType = blob.type || 'audio/webm';
-    const extension = mimeType.split('/')[1]?.split(';')[0] || 'webm';
-    setUploadDrafts((current) => [
-      ...current.filter((item) => item.type !== 'VOICE'),
-      {
-        id: localId(),
-        type: 'VOICE',
-        fileName: `voice-note.${extension}`,
-        mimeType,
-        file: blob,
-        durationSeconds: Math.max(1, Math.min(3600, Math.round(durationSeconds))),
-      },
-    ]);
+    const rawSubtype = mimeType.split('/')[1]?.split(';')[0]?.trim().toLowerCase() || 'webm';
+    const extension = rawSubtype === 'mp4' || rawSubtype === 'x-m4a' ? 'm4a' : rawSubtype;
+    const draft: UploadDraft = {
+      id: localId(),
+      type: 'VOICE',
+      fileName: `voice-note.${extension}`,
+      mimeType,
+      file: blob,
+      durationSeconds: Math.max(1, Math.min(3600, Math.round(durationSeconds))),
+      status: 'uploading',
+    };
+    setUploadDrafts((current) => [...current.filter((item) => item.type !== 'VOICE'), draft]);
+    void enqueueUpload(detail.id, [draft]);
   };
 
   const startRecording = async () => {
+    if (recording || startingMicRef.current || voiceUploading) return;
     if (INSECURE_CONTEXT) {
       show('الاتصال غير آمن (HTTP) — التسجيل الصوتي لا يعمل إلا عبر HTTPS أو localhost.', 'error');
       return;
@@ -578,9 +792,24 @@ export default function StudentAssignment() {
       show('التسجيل الصوتي غير مدعوم في هذا المتصفّح.', 'error');
       return;
     }
+    const recordingAssignmentId = detail.id;
+    startingMicRef.current = true;
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
+      if (activeAssignmentIdRef.current !== recordingAssignmentId) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      const preferredMime = preferredRecorderMimeType();
+      let recorder: MediaRecorder;
+      try {
+        recorder = new MediaRecorder(stream, {
+          ...(preferredMime ? { mimeType: preferredMime } : {}),
+          audioBitsPerSecond: 64_000,
+        });
+      } catch {
+        recorder = new MediaRecorder(stream);
+      }
       recorderRef.current = recorder;
       const chunks: Blob[] = [];
       recorder.ondataavailable = (event) => {
@@ -588,10 +817,13 @@ export default function StudentAssignment() {
       };
       recorder.onstop = () => {
         stream.getTracks().forEach((track) => track.stop());
-        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (activeAssignmentIdRef.current !== recordingAssignmentId) return;
+        const blob = new Blob(chunks, {
+          type: recorder.mimeType || preferredMime || 'audio/webm',
+        });
         addVoiceBlob(blob, secondsRef.current);
       };
-      recorder.start();
+      recorder.start(1000);
       secondsRef.current = 0;
       setRecordingSeconds(0);
       setRecording(true);
@@ -601,6 +833,8 @@ export default function StudentAssignment() {
       }, 1000);
     } catch {
       show('تم حظر الوصول إلى الميكروفون.', 'error');
+    } finally {
+      startingMicRef.current = false;
     }
   };
 
@@ -610,24 +844,33 @@ export default function StudentAssignment() {
     setRecording(false);
     const recorder = recorderRef.current;
     if (recorder) {
-      recorder.stop();
       recorderRef.current = null;
+      if (recorder.state !== 'inactive') {
+        recorder.stop();
+      } else {
+        recorder.stream.getTracks().forEach((track) => track.stop());
+      }
     }
   };
 
   const pickImages = async (files: FileList | null) => {
     if (!files || files.length === 0) return;
+    const targetAssignmentId = detail.id;
     setImageBusy(true);
+    let accepted: UploadDraft[] = [];
     try {
       const existingImages = existing.filter((item) => item.type === 'IMAGE').length;
       let room =
         MAX_IMAGES - existingImages - uploadDrafts.filter((item) => item.type === 'IMAGE').length;
       let free = MAX_SUBMISSION_BYTES - usedBytes;
-      const accepted: UploadDraft[] = [];
       for (const file of Array.from(files)) {
         if (room <= 0) {
           show(`يمكنك إرفاق ما يصل إلى ${MAX_IMAGES} صور إجمالًا.`, 'error');
           break;
+        }
+        if (file.size === 0) {
+          show(`الملف \u2068${file.name}\u2069 فارغ.`, 'error');
+          continue;
         }
         const baseMime = normalizeMime(file.type);
         const supportedImage = baseMime
@@ -662,24 +905,37 @@ export default function StudentAssignment() {
           fileName: candidate.name,
           mimeType: candidate.type,
           file: candidate,
+          status: 'uploading',
         });
       }
-      if (accepted.length > 0) setUploadDrafts((current) => [...current, ...accepted]);
+      if (accepted.length > 0 && activeAssignmentIdRef.current === targetAssignmentId) {
+        setUploadDrafts((current) => [...current, ...accepted]);
+      } else {
+        accepted = [];
+      }
     } finally {
       setImageBusy(false);
+    }
+
+    if (accepted.length > 0) {
+      void enqueueUpload(targetAssignmentId, accepted);
     }
   };
 
   const pickVoiceFile = (files: FileList | null) => {
     const file = files?.[0];
     if (!file) return;
+    if (file.size === 0) {
+      show(`الملف \u2068${file.name}\u2069 فارغ.`, 'error');
+      return;
+    }
     const baseMime = normalizeMime(file.type);
     const supportedAudio = baseMime
       ? ALLOWED_AUDIO_MIMES.has(baseMime)
       : ALLOWED_AUDIO_EXT.test(file.name);
     if (!supportedAudio) {
       show(
-        `صيغة الملف \u2068${file.name}\u2069 غير مدعومة. الصيغ المسموحة للتسجيلات الصوتية: WebM, Ogg, M4A.`,
+        `صيغة الملف \u2068${file.name}\u2069 غير مدعومة. الصيغ المسموحة للتسجيلات الصوتية: WebM, Ogg, M4A, MP3, WAV.`,
         'error',
       );
       return;
@@ -688,8 +944,6 @@ export default function StudentAssignment() {
       show('يوجد تسجيل صوتي محفوظ — احذفه أولًا قبل رفع تسجيل آخر.', 'error');
       return;
     }
-    // A new pick replaces the draft voice, so only the images held back
-    // reduce the space available to it.
     const imageBytes = uploadDrafts
       .filter((item) => item.type === 'IMAGE')
       .reduce((total, item) => total + item.file.size, 0);
@@ -701,91 +955,62 @@ export default function StudentAssignment() {
       );
       return;
     }
-    setUploadDrafts((current) => [
-      ...current.filter((item) => item.type !== 'VOICE'),
-      {
-        id: localId(),
-        type: 'VOICE',
-        fileName: file.name,
-        mimeType: file.type,
-        file,
-      },
-    ]);
-  };
-
-  const saveSubmission = async () => {
-    if (uploadDrafts.length === 0) {
-      show('أضف ملفًا واحدًا على الأقل قبل التسليم.', 'error');
-      return;
-    }
-    setSaving(true);
-    try {
-      const payload: SubmissionAttachmentInput[] = uploadDrafts.map((draft) => ({
-        type: draft.type,
-        mimeType: draft.mimeType,
-        fileName: draft.fileName,
-        ...(draft.durationSeconds ? { durationSeconds: draft.durationSeconds } : {}),
-        file: draft.file,
-      }));
-      const result = await api.submitMyAssignment(detail.id, payload);
-      setUploadDrafts([]);
-      setCompletion(null);
-      setDetail((current) =>
-        current
-          ? {
-              ...current,
-              submission: {
-                submitted: true,
-                status: result.submission.status,
-                submittedAt: result.submission.submittedAt,
-                attachments: result.submission.attachments,
-                review: result.submission.review,
-              },
-            }
-          : current,
-      );
-      show('تم تسليم عملك للمراجعة.');
-      notifyDataChanged();
-    } catch (err) {
-      show(err instanceof Error ? err.message : 'تعذّر حفظ التسليم.', 'error');
-    } finally {
-      setSaving(false);
-    }
+    const draft: UploadDraft = {
+      id: localId(),
+      type: 'VOICE',
+      fileName: file.name,
+      mimeType: file.type,
+      file,
+      status: 'uploading',
+    };
+    setUploadDrafts((current) => [...current.filter((item) => item.type !== 'VOICE'), draft]);
+    void enqueueUpload(detail.id, [draft]);
   };
 
   const removeAttachment = async (attachmentId: string) => {
+    const targetAssignmentId = detail.id;
     setRemovingId(attachmentId);
-    try {
-      const result = await api.deleteMySubmissionAttachment(detail.id, attachmentId);
-      setDetail((current) =>
-        current
-          ? {
-              ...current,
-              submission: result.submission
-                ? {
-                    submitted: true,
-                    status: result.submission.status,
-                    submittedAt: result.submission.submittedAt,
-                    attachments: result.submission.attachments,
-                    review: result.submission.review,
-                  }
-                : {
-                    submitted: false,
-                    status: null,
-                    submittedAt: null,
-                    attachments: [],
-                    review: null,
-                  },
-            }
-          : current,
-      );
-      show('تم حذف الملف.');
-      notifyDataChanged();
-    } catch (err) {
-      show(err instanceof Error ? err.message : 'تعذّر حذف هذا الملف.', 'error');
-    } finally {
-      setRemovingId('');
-    }
+    const runDelete = async () => {
+      try {
+        const result = await api.deleteMySubmissionAttachment(targetAssignmentId, attachmentId);
+        if (activeAssignmentIdRef.current !== targetAssignmentId) return;
+        setDetail((current) =>
+          current && current.id === targetAssignmentId
+            ? {
+                ...current,
+                submission: result.submission
+                  ? {
+                      submitted: true,
+                      status: result.submission.status,
+                      submittedAt: result.submission.submittedAt,
+                      attachments: result.submission.attachments,
+                      review: result.submission.review,
+                    }
+                  : {
+                      submitted: false,
+                      status: null,
+                      submittedAt: null,
+                      attachments: [],
+                      review: null,
+                    },
+              }
+            : current,
+        );
+        show('تم حذف الملف.');
+        notifyDataChanged();
+      } catch (err) {
+        if (activeAssignmentIdRef.current === targetAssignmentId) {
+          show(err instanceof Error ? err.message : 'تعذّر حذف هذا الملف.', 'error');
+        }
+      } finally {
+        if (activeAssignmentIdRef.current === targetAssignmentId) {
+          setRemovingId('');
+        }
+      }
+    };
+    const next = uploadQueueRef.current.then(runDelete, runDelete);
+    uploadQueueRef.current = next;
+    await next;
   };
 
   const handleTimedAnswer = async (questionId: string, selectedAnswer: string, timeToAnswer: number) => {
@@ -845,15 +1070,31 @@ export default function StudentAssignment() {
   const pingVideoEnded = () => {
     if (!id || videoEndedPingRef.current) return;
     videoEndedPingRef.current = true;
-    api.markMyAssignmentVideoEnded(id).catch(() => {
-      videoEndedPingRef.current = false;
-    });
+    api
+      .markMyAssignmentVideoEnded(id)
+      .then((result) => {
+        if (result.videoEndedAt) {
+          setDetail((current) =>
+            current && current.id === id
+              ? { ...current, videoEndedAt: result.videoEndedAt }
+              : current,
+          );
+        }
+      })
+      .catch(() => {
+        videoEndedPingRef.current = false;
+      });
   };
 
   const finishCourse = async () => {
-    if (!detail || finishing) return;
+    if (!detail || finishing || recording || isUploading) return;
     setFinishing(true);
     try {
+      if (uploadDrafts.some((draft) => draft.status === 'failed')) {
+        const recovered = await retryFailedDrafts();
+        if (!recovered) return;
+      }
+      await uploadQueueRef.current;
       const result = await api.completeMyAssignment(detail.id);
       setDetail(result.assignment);
       setCompletion(result.evaluation);
@@ -1095,8 +1336,8 @@ export default function StudentAssignment() {
                 <h2 id="submissionTitle">تسليم الدرس</h2>
                 <p>
                   {detail.submission.submitted
-                    ? `تم التسليم ${detail.submission.submittedAt ? formatDateTime(detail.submission.submittedAt) : ''}`
-                    : 'ارفع صورة واحدة وتسجيلًا صوتيًا واحدًا على الأقل لتتمكن من إنهاء الكورس.'}
+                    ? `تم حفظ الملفات${detail.submission.submittedAt ? ` · آخر تحديث ${formatDateTime(detail.submission.submittedAt)}` : ''}`
+                    : 'تُرفع الملفات وتُحفظ تلقائيًا بمجرد اختيار صورة أو إنهاء التسجيل الصوتي.'}
                 </p>
               </div>
             </div>
@@ -1143,127 +1384,156 @@ export default function StudentAssignment() {
             </div>
 
             {canSubmitFiles && (
-              <>
-                <div className="sp-uploader">
-                  <div className="sp-uploader-head">
-                    <span>إضافة ملفات</span>
-                    <span>
-                      <bdi dir="ltr">
-                        {existing.filter((item) => item.type === 'IMAGE').length +
-                          uploadDrafts.filter((draft) => draft.type === 'IMAGE').length}
-                        /{MAX_IMAGES}
-                      </bdi>{' '}
-                      صور
-                    </span>
-                  </div>
-                  <div className="sp-upload-actions">
-                    <label className={`sp-upload-button${imageBusy ? ' is-busy' : ''}`}>
-                      <Icon name="camera" />
-                      {imageBusy ? 'جارٍ معالجة الصور…' : 'اختيار صور'}
-                      <input
-                        type="file"
-                        accept=".jpg,.jpeg,.png,.webp,.heic,.avif,image/jpeg,image/png,image/webp,image/heic,image/avif"
-                        multiple
-                        hidden
-                        disabled={imageBusy}
-                        onChange={(event) => {
-                          void pickImages(event.target.files);
-                          event.target.value = '';
-                        }}
-                      />
-                    </label>
-                    {!hasVoiceUpload &&
-                      (recording ? (
-                        <button type="button" className="sp-record-button is-recording" onClick={stopRecording}>
-                          <span className="sp-record-dot" />
-                          إيقاف · {recordingSeconds} ثانية
+              <div className="sp-uploader">
+                <div className="sp-uploader-head">
+                  <span>إضافة ملفات (رفع تلقائي)</span>
+                  <span>
+                    <bdi dir="ltr">
+                      {totalImageCount}/{MAX_IMAGES}
+                    </bdi>{' '}
+                    صور
+                  </span>
+                </div>
+                <div className="sp-upload-actions">
+                  <label
+                    className={`sp-upload-button${
+                      imageUploading || totalImageCount >= MAX_IMAGES ? ' is-busy' : ''
+                    }`}
+                  >
+                    <Icon name="camera" />
+                    {imageBusy
+                      ? 'جارٍ معالجة الصور…'
+                      : imageUploading
+                        ? 'جارٍ رفع الصور…'
+                        : 'اختيار صور'}
+                    <input
+                      type="file"
+                      accept=".jpg,.jpeg,.png,.webp,.heic,.avif,image/jpeg,image/png,image/webp,image/heic,image/avif"
+                      multiple
+                      hidden
+                      disabled={imageUploading || totalImageCount >= MAX_IMAGES}
+                      onChange={(event) => {
+                        void pickImages(event.target.files);
+                        event.target.value = '';
+                      }}
+                    />
+                  </label>
+                  {!hasVoiceUpload &&
+                    !hasVoiceDraft &&
+                    (recording ? (
+                      <button
+                        type="button"
+                        className="sp-record-button is-recording"
+                        onClick={stopRecording}
+                      >
+                        <span className="sp-record-dot" />
+                        إيقاف · {recordingSeconds} ثانية
+                      </button>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="sp-record-button"
+                          onClick={() => void startRecording()}
+                        >
+                          <Icon name="mic" />
+                          تسجيل صوتي
                         </button>
-                      ) : (
-                        <>
-                          <button type="button" className="sp-record-button" onClick={() => void startRecording()}>
-                            <Icon name="mic" />
-                            تسجيل صوتي
-                          </button>
-                          <label className="sp-upload-button">
-                            <Icon name="mic" />
-                            رفع ملف صوتي
-                            <input
-                              type="file"
-                              accept=".webm,.ogg,.m4a,audio/webm,audio/ogg,audio/mp4"
-                              hidden
-                              onChange={(event) => {
-                                pickVoiceFile(event.target.files);
-                                event.target.value = '';
-                              }}
-                            />
-                          </label>
-                        </>
-                      ))}
-                  </div>
-
-                  {hasVoiceUpload && (
-                    <p className="sp-upload-hint">
+                        <label className="sp-upload-button">
+                          <Icon name="mic" />
+                          رفع ملف صوتي
+                          <input
+                            type="file"
+                            accept=".webm,.ogg,.m4a,.mp3,.wav,audio/webm,audio/ogg,audio/mp4,audio/mpeg,audio/wav"
+                            hidden
+                            onChange={(event) => {
+                              pickVoiceFile(event.target.files);
+                              event.target.value = '';
+                            }}
+                          />
+                        </label>
+                      </>
+                    ))}
+                  {!hasVoiceUpload && voiceUploading && (
+                    <span className="sp-upload-button is-busy" role="status">
                       <Icon name="mic" />
-                      لديك تسجيل صوتي محفوظ — احذفه من القائمة أعلاه إذا أردت استبداله بآخر.
-                    </p>
-                  )}
-
-                  <p className="sp-upload-hint">
-                    <Icon name="info" />
-                    تم استخدام {formatBytes(usedBytes)} من الحد الأقصى لحجم التسليم البالغ {formatBytes(MAX_SUBMISSION_BYTES)}
-                    {' '}— المتبقي {formatBytes(remainingBytes)}.
-                  </p>
-
-                  {uploadDrafts.length > 0 && (
-                    <ul className="sp-file-list sp-draft-list">
-                      {uploadDrafts.map((draft) => (
-                        <li className="sp-file-row" key={draft.id}>
-                          <span className="sp-file-icon">
-                            <Icon name={draft.type === 'VOICE' ? 'mic' : 'file'} />
-                          </span>
-                          <div className="sp-file-copy">
-                            <strong title={draft.fileName} dir="auto">{draft.fileName}</strong>
-                            <span>
-                              {draft.type === 'VOICE'
-                                ? draft.durationSeconds
-                                  ? `تسجيل صوتي · ${draft.durationSeconds} ثانية · ${formatBytes(draft.file.size)}`
-                                  : `ملف صوتي · ${formatBytes(draft.file.size)}`
-                                : `صورة · ${formatBytes(draft.file.size)}`}
-                            </span>
-                          </div>
-                          <button
-                            type="button"
-                            className="button button-remove"
-                            aria-label={`حذف \u2068${draft.fileName}\u2069`}
-                            onClick={() =>
-                              setUploadDrafts((current) => current.filter((item) => item.id !== draft.id))
-                            }
-                          >
-                            <Icon name="trash" />
-                          </button>
-                        </li>
-                      ))}
-                    </ul>
+                      جارٍ رفع التسجيل الصوتي…
+                    </span>
                   )}
                 </div>
 
-                {existing.length > 0 && uploadDrafts.length > 0 && (
+                {hasVoiceUpload && (
                   <p className="sp-upload-hint">
-                    <Icon name="info" />
-                    ستُضاف الملفات الجديدة إلى التسليم. احذف الملفات غير المرغوب فيها أعلاه قبل الحفظ.
+                    <Icon name="mic" />
+                    لديك تسجيل صوتي محفوظ — احذفه من القائمة أعلاه إذا أردت استبداله بآخر.
                   </p>
                 )}
 
-                <button
-                  type="button"
-                  className="create-course-button sp-submit-button"
-                  disabled={uploadDrafts.length === 0 || saving}
-                  onClick={() => void saveSubmission()}
-                >
-                  <Icon name="upload" />
-                  تسليم {uploadDrafts.length} {uploadDrafts.length === 1 ? 'ملف' : 'ملفات'}
-                </button>
-              </>
+                {!hasVoiceUpload && hasVoiceDraft && !voiceUploading && (
+                  <p className="sp-upload-hint">
+                    <Icon name="mic" />
+                    تعذّر رفع التسجيل الصوتي — أعد المحاولة أدناه أو احذفه لتسجيل غيره.
+                  </p>
+                )}
+
+                <p className="sp-upload-hint">
+                  <Icon name="info" />
+                  تم استخدام {formatBytes(usedBytes)} من الحد الأقصى لحجم التسليم البالغ{' '}
+                  {formatBytes(MAX_SUBMISSION_BYTES)} — المتبقي {formatBytes(remainingBytes)}.
+                </p>
+
+                {uploadDrafts.length > 0 && (
+                  <ul className="sp-file-list sp-draft-list" aria-live="polite">
+                    {uploadDrafts.map((draft) => (
+                      <li
+                        className={`sp-file-row${
+                          draft.status === 'failed' ? ' is-failed' : ' is-uploading'
+                        }`}
+                        key={draft.id}
+                      >
+                        <span className="sp-file-icon">
+                          <Icon name={draft.type === 'VOICE' ? 'mic' : 'file'} />
+                        </span>
+                        <div className="sp-file-copy">
+                          <strong title={draft.fileName} dir="auto">
+                            {draft.fileName}
+                          </strong>
+                          <span>
+                            {draft.status === 'uploading'
+                              ? `جارٍ الرفع… · ${formatBytes(draft.file.size)}`
+                              : `تعذّر الرفع · ${formatBytes(draft.file.size)}`}
+                          </span>
+                        </div>
+                        {draft.status === 'failed' && (
+                          <div className="sp-draft-actions">
+                            <button
+                              type="button"
+                              className="button sp-retry-button"
+                              aria-label={`إعادة رفع \u2068${draft.fileName}\u2069`}
+                              onClick={() => void retryFailedDrafts(draft.id)}
+                            >
+                              <Icon name="refresh" />
+                              إعادة
+                            </button>
+                            <button
+                              type="button"
+                              className="button button-remove"
+                              aria-label={`حذف \u2068${draft.fileName}\u2069`}
+                              onClick={() =>
+                                setUploadDrafts((current) =>
+                                  current.filter((item) => item.id !== draft.id),
+                                )
+                              }
+                            >
+                              <Icon name="trash" />
+                            </button>
+                          </div>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </section>
 
@@ -1310,11 +1580,11 @@ export default function StudentAssignment() {
                   </li>
                   <li className={hasImageUpload ? 'is-done' : ''}>
                     <Icon name={hasImageUpload ? 'check' : 'clock'} />
-                    <span>سلّم عملك مع صورة واحدة على الأقل</span>
+                    <span>ارفع صورة واحدة على الأقل</span>
                   </li>
                   <li className={hasVoiceUpload ? 'is-done' : ''}>
                     <Icon name={hasVoiceUpload ? 'check' : 'clock'} />
-                    <span>سلّم تسجيلًا صوتيًا واحدًا على الأقل</span>
+                    <span>ارفع تسجيلًا صوتيًا واحدًا على الأقل</span>
                   </li>
                 </ul>
 
@@ -1329,11 +1599,17 @@ export default function StudentAssignment() {
                   <button
                     type="button"
                     className="create-course-button sp-finish-button"
-                    disabled={finishing}
+                    disabled={finishing || recording || isUploading}
                     onClick={() => void finishCourse()}
                   >
                     <Icon name="award" />
-                    {finishing ? 'جارٍ التحقّق من عملك…' : 'إنهاء الكورس'}
+                    {recording
+                      ? 'أنهِ التسجيل الصوتي أولًا…'
+                      : isUploading
+                        ? 'جارٍ رفع الملفات…'
+                        : finishing
+                          ? 'جارٍ التحقّق من عملك…'
+                          : 'إنهاء الكورس'}
                   </button>
                 ) : (
                   <p className="sp-finish-hint">

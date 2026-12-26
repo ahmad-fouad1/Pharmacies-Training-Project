@@ -32,9 +32,20 @@ const JPEG = bytes([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]);
 const WEBP = Buffer.concat([Buffer.from("RIFF", "ascii"), bytes([9, 0, 0, 0]), Buffer.from("WEBP", "ascii")]);
 const HEIC = Buffer.concat([bytes([0, 0, 0, 24]), Buffer.from("ftyp", "ascii"), Buffer.from("heic", "ascii")]);
 const AVIF = Buffer.concat([bytes([0, 0, 0, 24]), Buffer.from("ftyp", "ascii"), Buffer.from("av01", "ascii")]);
+const AVIF_STANDARD = Buffer.concat([
+  bytes([0, 0, 0, 24]),
+  Buffer.from("ftyp", "ascii"),
+  Buffer.from("mif1", "ascii"),
+  bytes([0, 0, 0, 0]),
+  Buffer.from("mif1", "ascii"),
+  Buffer.from("avif", "ascii"),
+]);
 const M4A = Buffer.concat([bytes([0, 0, 0, 24]), Buffer.from("ftyp", "ascii"), Buffer.from("M4A ", "ascii")]);
+const SAFARI_FMP4 = Buffer.concat([bytes([0, 0, 0, 20]), Buffer.from("ftyp", "ascii"), Buffer.from("iso6", "ascii")]);
 const WEBM = bytes([0x1a, 0x45, 0xdf, 0xa3, 0x01, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00]);
 const OGG = Buffer.concat([Buffer.from("OggS", "ascii"), bytes([0, 2, 0, 0, 0, 0, 0, 0])]);
+const MP3_ID3 = Buffer.concat([Buffer.from("ID3", "ascii"), bytes([4, 0, 0, 0, 0, 0, 10, 0, 0])]);
+const WAV = Buffer.concat([Buffer.from("RIFF", "ascii"), bytes([36, 0, 0, 0]), Buffer.from("WAVE", "ascii")]);
 const SVG = Buffer.from('<svg onload="alert(1)"></svg>', "utf8");
 
 after(() => cleanupUploadDir());
@@ -46,9 +57,13 @@ describe("signature detection", () => {
     assert.deepEqual(detectSignature(WEBP), { family: "image", extension: "webp" });
     assert.deepEqual(detectSignature(HEIC), { family: "image", extension: "heic" });
     assert.deepEqual(detectSignature(AVIF), { family: "image", extension: "avif" });
+    assert.deepEqual(detectSignature(AVIF_STANDARD), { family: "image", extension: "avif" });
     assert.deepEqual(detectSignature(M4A), { family: "audio", extension: "m4a" });
+    assert.deepEqual(detectSignature(SAFARI_FMP4), { family: "audio", extension: "m4a" });
     assert.deepEqual(detectSignature(WEBM), { family: "audio", extension: "webm" });
     assert.deepEqual(detectSignature(OGG), { family: "audio", extension: "ogg" });
+    assert.deepEqual(detectSignature(MP3_ID3), { family: "audio", extension: "mp3" });
+    assert.deepEqual(detectSignature(WAV), { family: "audio", extension: "wav" });
   });
 
   it("rejects a file that is not an image or recording", () => {

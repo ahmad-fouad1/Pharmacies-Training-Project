@@ -88,7 +88,7 @@ export type InspectedUpload = {
   sizeBytes: number;
 };
 
-const MIME_BY_EXTENSION: Record<string, string> = {
+export const MIME_BY_EXTENSION: Record<string, string> = {
   jpg: "image/jpeg",
   png: "image/png",
   webp: "image/webp",
@@ -97,13 +97,17 @@ const MIME_BY_EXTENSION: Record<string, string> = {
   webm: "audio/webm",
   ogg: "audio/ogg",
   m4a: "audio/mp4",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
 };
 
-const SIGNATURE_LENGTH = 12;
+const SIGNATURE_LENGTH = 64;
 
 function ascii(buffer: Buffer, from: number, to: number): string {
   return buffer.subarray(from, to).toString("ascii");
 }
+
+const IMAGE_AVIF_BRANDS = new Set(["avif", "avis", "av01"]);
 
 const IMAGE_HEIF_BRANDS = new Set([
   "heic",
@@ -116,7 +120,23 @@ const IMAGE_HEIF_BRANDS = new Set([
   "msf1",
 ]);
 
-const AUDIO_MP4_BRANDS = new Set(["M4A ", "mp42", "isom", "iso2", "mp41", "iso5"]);
+const AUDIO_MP4_BRANDS = new Set([
+  "M4A ",
+  "M4B ",
+  "mp42",
+  "isom",
+  "iso2",
+  "mp41",
+  "iso5",
+  "iso6",
+  "dash",
+  "3gp4",
+  "3gp5",
+  "3gp6",
+  "3g2a",
+  "f4a ",
+  "mmp4",
+]);
 
 /**
  * Identify a file from its leading bytes. The declared MIME type is deliberately
@@ -144,20 +164,36 @@ export function detectSignature(head: Buffer): {
     return { family: "image", extension: "png" };
   }
 
-  if (head.length >= SIGNATURE_LENGTH) {
+  if (head.length >= 12) {
     const riff = ascii(head, 0, 4) === "RIFF";
     if (riff && ascii(head, 8, 12) === "WEBP") {
       return { family: "image", extension: "webp" };
     }
+    if (riff && ascii(head, 8, 12) === "WAVE") {
+      return { family: "audio", extension: "wav" };
+    }
     if (ascii(head, 4, 8) === "ftyp") {
       const brand = ascii(head, 8, 12);
+      const boxSize = head.readUInt32BE(0);
+      const ftypEnd = boxSize >= 16 ? Math.min(head.length, boxSize) : head.length;
+      const compatBrands: string[] = [];
+      for (let offset = 16; offset + 4 <= ftypEnd; offset += 4) {
+        compatBrands.push(ascii(head, offset, offset + 4));
+      }
+
+      if (
+        IMAGE_AVIF_BRANDS.has(brand) ||
+        compatBrands.some((compat) => IMAGE_AVIF_BRANDS.has(compat))
+      ) {
+        return { family: "image", extension: "avif" };
+      }
       if (IMAGE_HEIF_BRANDS.has(brand)) {
         return { family: "image", extension: "heic" };
       }
-      if (brand === "av01") {
-        return { family: "image", extension: "avif" };
-      }
-      if (AUDIO_MP4_BRANDS.has(brand)) {
+      if (
+        AUDIO_MP4_BRANDS.has(brand) ||
+        compatBrands.some((compat) => AUDIO_MP4_BRANDS.has(compat))
+      ) {
         return { family: "audio", extension: "m4a" };
       }
     }
@@ -171,6 +207,34 @@ export function detectSignature(head: Buffer): {
   // Ogg (MediaRecorder in Firefox)
   if (ascii(head, 0, 4) === "OggS") {
     return { family: "audio", extension: "ogg" };
+  }
+
+  // MP3 with ID3v2 header
+  if (
+    head.length >= 10 &&
+    ascii(head, 0, 3) === "ID3" &&
+    head[3] >= 2 &&
+    head[3] <= 4 &&
+    head[4] < 0xff &&
+    (head[6] & 0x80) === 0 &&
+    (head[7] & 0x80) === 0 &&
+    (head[8] & 0x80) === 0 &&
+    (head[9] & 0x80) === 0
+  ) {
+    return { family: "audio", extension: "mp3" };
+  }
+
+  // Raw MP3 (MPEG Audio Layer III frame sync)
+  if (
+    head[0] === 0xff &&
+    (head[1] & 0xe0) === 0xe0 &&
+    ((head[1] >> 3) & 0x03) !== 0x01 &&
+    ((head[1] >> 1) & 0x03) === 0x01 &&
+    ((head[2] >> 4) & 0x0f) !== 0x00 &&
+    ((head[2] >> 4) & 0x0f) !== 0x0f &&
+    ((head[2] >> 2) & 0x03) !== 0x03
+  ) {
+    return { family: "audio", extension: "mp3" };
   }
 
   return null;
@@ -212,7 +276,7 @@ export async function inspectStagedUpload(
     throw new AppError(
       400,
       "INVALID_ATTACHMENT_CONTENT",
-      "Only JPEG, PNG, WebP, HEIC or AVIF images and WebM, Ogg or M4A audio recordings can be attached.",
+      "Only JPEG, PNG, WebP, HEIC or AVIF images and WebM, Ogg, M4A, MP3 or WAV audio recordings can be attached.",
     );
   }
 
