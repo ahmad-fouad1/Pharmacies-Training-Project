@@ -114,7 +114,7 @@ API base URL: `http://localhost:4000/api/v1`. The smoke check is
 ## Seed accounts
 
 The seed script creates/updates an admin and a demo student. Both use the demo
-password `Admin123!`. Change these credentials immediately in any environment
+password `admin123`. Change these credentials immediately in any environment
 reachable by others.
 
 ## Project structure

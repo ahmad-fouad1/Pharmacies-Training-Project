@@ -2,9 +2,18 @@ import { randomUUID } from "node:crypto";
 
 import { Prisma } from "@prisma/client";
 import { env } from "../../config/env";
+import {
+  normalizeEmail,
+  normalizeLoginInput,
+  stripInvisibleChars,
+} from "../../lib/identifiers";
 import { signAccessToken } from "../../lib/jwt";
 import { buildFrontendUrl, escapeHtml, sendEmail } from "../../lib/mailer";
-import { hashPassword, verifyPassword } from "../../lib/password";
+import {
+  hashPassword,
+  normalizePasswordForStorage,
+  verifyPasswordWithFallback,
+} from "../../lib/password";
 import { createSecureToken, hashToken } from "../../lib/tokens";
 import { prisma } from "../../lib/prisma";
 import { toApiRole } from "../../lib/roles";
@@ -31,11 +40,11 @@ export async function login(input: unknown) {
     throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
   }
 
-  const phone = requiredString(input.phone);
-  const email = requiredString(input.email).toLowerCase();
-  const password = typeof input.password === "string" ? input.password : "";
+  const { phone, email } = normalizeLoginInput(input);
+  const rawPassword = typeof input.password === "string" ? input.password : "";
+  const normalizedPassword = normalizePasswordForStorage(rawPassword);
 
-  if ((!phone && !email) || (phone && email) || !password) {
+  if ((!phone && !email) || (phone && email) || !normalizedPassword) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
@@ -43,7 +52,7 @@ export async function login(input: unknown) {
     );
   }
 
-  if (password.length > 128) {
+  if (rawPassword.length > 256 || normalizedPassword.length > 128) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
@@ -71,16 +80,21 @@ export async function login(input: unknown) {
 
   // Always run a bcrypt comparison. Skipping it for unknown accounts would make
   // those responses measurably faster and leak which phone numbers are registered.
-  const passwordMatches = await verifyPassword(
-    password,
+  const verification = await verifyPasswordWithFallback(
+    rawPassword,
     user?.passwordHash ?? DUMMY_PASSWORD_HASH,
   );
 
   // Keep the failure message generic so account existence is not exposed.
-  if (!user || !passwordMatches) {
+  if (!user || !verification.matched) {
     if (env.NODE_ENV !== "test") {
       const identifier = phone || email;
-      const invisibleChars = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/;
+      const rawIdentifier =
+        typeof input.phone === "string"
+          ? input.phone
+          : typeof input.email === "string"
+            ? input.email
+            : "";
       console.warn("[auth:login] failed", {
         reason: !user ? "USER_NOT_FOUND" : "PASSWORD_MISMATCH",
         loginType: phone ? "phone" : "email",
@@ -90,10 +104,14 @@ export async function login(input: unknown) {
         userStatus: user?.status ?? null,
         userUpdatedAt: user?.updatedAt ? user.updatedAt.toISOString() : null,
         hashPrefix: user?.passwordHash ? user.passwordHash.slice(0, 7) : null,
-        passwordLength: password.length,
-        hasOuterWhitespace: password !== password.trim(),
+        passwordLength: rawPassword.length,
+        normalizedPasswordLength: normalizedPassword.length,
+        hasOuterWhitespace: rawPassword !== rawPassword.trim(),
         hasInvisibleChars:
-          invisibleChars.test(password) || invisibleChars.test(identifier),
+          stripInvisibleChars(rawPassword) !== rawPassword ||
+          stripInvisibleChars(rawIdentifier) !== rawIdentifier,
+        hasNonAsciiDigits: /[\u0660-\u0669\u06F0-\u06F9]/.test(rawPassword),
+        hasNonAsciiChars: /[^\x20-\x7E]/.test(normalizedPassword),
       });
     }
     throw new AppError(401, "INVALID_CREDENTIALS", "Invalid login credentials.");
@@ -116,6 +134,21 @@ export async function login(input: unknown) {
         ? "This account is suspended."
         : "This account is inactive.",
     );
+  }
+
+  // Self-heal legacy hashes created with Eastern Arabic-Indic digits, invisible
+  // BiDi clipboard marks, or accidental outer whitespace so subsequent logins
+  // match cleanly on the canonical form without invalidating active sessions.
+  if (verification.needsRehash) {
+    try {
+      const canonicalHash = await hashPassword(verification.canonicalPassword);
+      await prisma.user.update({
+        where: { id: user.id },
+        data: { passwordHash: canonicalHash },
+      });
+    } catch (error) {
+      console.error("[auth:login] failed to canonicalize legacy password hash:", error);
+    }
   }
 
   const role = toApiRole(user.role);
@@ -175,7 +208,7 @@ export async function forgotPassword(input: unknown) {
     throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
   }
 
-  const email = requiredString(input.email).toLowerCase();
+  const email = normalizeEmail(input.email);
   if (!isValidEmail(email)) {
     throw new AppError(400, "VALIDATION_ERROR", "A valid email address is required.");
   }
@@ -249,10 +282,12 @@ export async function resetPassword(input: unknown) {
     throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
   }
 
-  const token = requiredString(input.token);
-  const password = typeof input.password === "string" ? input.password : "";
-  const confirmPassword =
+  const token = stripInvisibleChars(requiredString(input.token)).trim();
+  const rawPassword = typeof input.password === "string" ? input.password : "";
+  const rawConfirmPassword =
     typeof input.confirmPassword === "string" ? input.confirmPassword : "";
+  const password = normalizePasswordForStorage(rawPassword);
+  const confirmPassword = normalizePasswordForStorage(rawConfirmPassword);
 
   if (!token || !password || !confirmPassword) {
     throw new AppError(

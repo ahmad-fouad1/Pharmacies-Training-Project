@@ -38,6 +38,11 @@ function Protected({ children, roles }: { children: ReactNode; roles?: Role[] })
   return <AppShell>{children}</AppShell>;
 }
 
+function HomeRedirect() {
+  const { user } = useAuth();
+  return <Navigate to={user?.role === 'ADMIN' ? '/dashboard' : '/me'} replace />;
+}
+
 export default function App() {
   return (
     <AuthProvider>
@@ -139,7 +144,7 @@ export default function App() {
           path="/"
           element={
             <Protected>
-              <Navigate to="/dashboard" replace />
+              <HomeRedirect />
             </Protected>
           }
         />

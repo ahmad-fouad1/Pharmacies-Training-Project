@@ -1,6 +1,8 @@
 import { z } from "zod";
 
+import { normalizeEmail } from "../../lib/identifiers";
 import { paginationQuerySchema } from "../../lib/pagination";
+import { normalizePasswordForStorage } from "../../lib/password";
 
 export const STUDENT_GENDERS = ["MALE", "FEMALE"] as const;
 export const STUDENT_STATUSES = ["ACTIVE", "INACTIVE", "SUSPENDED"] as const;
@@ -10,8 +12,7 @@ const idSegment = z.string().trim().min(1).max(64);
 // Piped, not chained off z.email(): format checks run in declaration order, so a trailing .trim() would validate the untrimmed value.
 const emailField = z
   .string()
-  .trim()
-  .toLowerCase()
+  .transform((val) => normalizeEmail(val))
   .pipe(z.email().max(254));
 
 export const studentFilterSchema = paginationQuerySchema.extend({
@@ -41,6 +42,9 @@ export const updateEmailSchema = z.object({ email: emailField });
 export type UpdateEmailInput = z.infer<typeof updateEmailSchema>;
 
 export const adminResetPasswordSchema = z.object({
-  password: z.string().min(8).max(128),
+  password: z
+    .string()
+    .transform((val) => normalizePasswordForStorage(val))
+    .pipe(z.string().min(8).max(128)),
 });
 export type AdminResetPasswordInput = z.infer<typeof adminResetPasswordSchema>;

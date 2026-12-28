@@ -1,4 +1,4 @@
-import { api } from './api/client';
+import { api, getToken } from './api/client';
 
 const VAPID_KEY_STORAGE = 'vapid_public_key';
 const SUBSCRIPTION_STORAGE = 'push_subscription';
@@ -17,6 +17,27 @@ export async function initializePushNotifications() {
 
   if (!subscription) {
     await requestPermissionAndSubscribe(registration);
+  } else {
+    await syncExistingSubscription(subscription);
+  }
+}
+
+async function syncExistingSubscription(subscription: PushSubscription) {
+  try {
+    const subscriptionJson = subscription.toJSON();
+    if (!subscriptionJson.endpoint || !subscriptionJson.keys?.p256dh || !subscriptionJson.keys?.auth) {
+      return;
+    }
+    await api.subscribeToPush({
+      endpoint: subscriptionJson.endpoint,
+      keys: {
+        p256dh: subscriptionJson.keys.p256dh,
+        auth: subscriptionJson.keys.auth,
+      },
+    });
+    sessionStorage.setItem(SUBSCRIPTION_STORAGE, JSON.stringify(subscriptionJson));
+  } catch (error) {
+    console.error('Failed to sync existing push subscription:', error);
   }
 }
 
@@ -69,21 +90,24 @@ function urlBase64ToUint8Array(base64String: string) {
  * Delete the server-side subscription first, synchronously, so the request
  * still carries the token — `logout()` clears it on the next statement.
  */
-export function unregisterPushNotifications() {
+export function unregisterPushNotifications(options?: { notifyServer?: boolean }) {
   if (!('serviceWorker' in navigator)) return;
 
+  const shouldNotifyServer = options?.notifyServer !== false && Boolean(getToken());
   const stored = sessionStorage.getItem(SUBSCRIPTION_STORAGE);
   if (stored) {
     sessionStorage.removeItem(SUBSCRIPTION_STORAGE);
-    try {
-      const endpoint = (JSON.parse(stored) as { endpoint?: string }).endpoint;
-      if (endpoint) {
-        void api
-          .unsubscribeFromPush(endpoint)
-          .catch((error) => console.error('Failed to drop the push subscription:', error));
+    if (shouldNotifyServer) {
+      try {
+        const endpoint = (JSON.parse(stored) as { endpoint?: string }).endpoint;
+        if (endpoint) {
+          void api
+            .unsubscribeFromPush(endpoint)
+            .catch((error) => console.error('Failed to drop the push subscription:', error));
+        }
+      } catch {
+        console.error('Stored push subscription could not be read');
       }
-    } catch {
-      console.error('Stored push subscription could not be read');
     }
   }
 

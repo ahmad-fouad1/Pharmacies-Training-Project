@@ -70,17 +70,56 @@ export function clearToken() {
   localStorage.removeItem(TOKEN_KEY);
 }
 
+const INVISIBLE_FORMAT_CHARS = /[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g;
+
+export function stripInvisibleChars(raw: string): string {
+  return raw.replace(INVISIBLE_FORMAT_CHARS, '').replace(/\u00A0/g, ' ');
+}
+
+export function toAsciiDigits(raw: string): string {
+  return raw
+    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
+    .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+}
+
+/**
+ * Normalizes an Egyptian mobile input while typing or pasting: strips invisible
+ * BiDi marks, converts Arabic-Indic/Persian digits, unwraps +20/0020 prefixes,
+ * and caps at 11 digits.
+ */
+export function normalizeEgyptianPhoneInput(raw: string): string {
+  const compact = toAsciiDigits(stripInvisibleChars(raw)).replace(/[\s\-().]/g, '');
+  const egyptPrefix = /^(?:\+20|0020)(0?1\d{0,9})$/.exec(compact);
+  if (egyptPrefix) {
+    const local = egyptPrefix[1].startsWith('0') ? egyptPrefix[1] : `0${egyptPrefix[1]}`;
+    return local.slice(0, 11);
+  }
+  const bare20Prefix = /^20(0?1\d{9})$/.exec(compact);
+  if (bare20Prefix) {
+    const local = bare20Prefix[1].startsWith('0') ? bare20Prefix[1] : `0${bare20Prefix[1]}`;
+    return local.slice(0, 11);
+  }
+  return compact.replace(/\D/g, '').slice(0, 11);
+}
+
+/**
+ * Canonicalizes a password on creation/reset so invisible clipboard BiDi marks,
+ * outer whitespace, and Arabic-Indic digits (emitted when show-password switches
+ * an input to type="text" on Arabic mobile keyboards) match ASCII login input.
+ */
+export function normalizePasswordInput(raw: string): string {
+  return toAsciiDigits(stripInvisibleChars(raw.normalize('NFC'))).trim();
+}
+
 export function normalizeLoginIdentifier(
   raw: string,
 ): { phone: string } | { email: string } {
-  const trimmed = raw.trim();
+  const trimmed = stripInvisibleChars(raw).trim();
   if (trimmed.includes('@')) {
     return { email: trimmed.toLowerCase() };
   }
 
-  const asciiDigits = trimmed
-    .replace(/[\u0660-\u0669]/g, (ch) => String(ch.charCodeAt(0) - 0x0660))
-    .replace(/[\u06f0-\u06f9]/g, (ch) => String(ch.charCodeAt(0) - 0x06f0));
+  const asciiDigits = toAsciiDigits(trimmed);
   const compact = asciiDigits.replace(/[\s\-().]/g, '');
 
   const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
@@ -137,7 +176,12 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     const error = (body as { error?: { code?: string; message?: string } } | null)
       ?.error;
     const code = error?.code ?? (response.status === 429 ? 'RATE_LIMITED' : 'INTERNAL_ERROR');
-    if (response.status === 401 && currentToken && path !== '/auth/login') {
+    if (
+      response.status === 401 &&
+      currentToken &&
+      getToken() === currentToken &&
+      path !== '/auth/login'
+    ) {
       clearToken();
       notifyUnauthorized();
     }
@@ -603,7 +647,7 @@ export const api = {
       throw error;
     });
     if (!response.ok) {
-      if (response.status === 401 && currentToken) {
+      if (response.status === 401 && currentToken && getToken() === currentToken) {
         clearToken();
         notifyUnauthorized();
       }

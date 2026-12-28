@@ -2,7 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
-import { api } from '../../services/api/client';
+import { api, normalizePasswordInput } from '../../services/api/client';
 import logo from '../../assets/pharmacy-logo.jpeg';
 
 export default function ResetPasswordPage() {
@@ -21,10 +21,26 @@ export default function ResetPasswordPage() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || !token) return;
+
+    const normalizedPassword = normalizePasswordInput(password);
+    const normalizedConfirm = normalizePasswordInput(confirmPassword);
+    if (normalizedPassword.length < 8 || normalizedPassword.length > 128) {
+      setError('يجب ألا تقل كلمة المرور عن 8 أحرف.');
+      return;
+    }
+    if (normalizedPassword !== normalizedConfirm) {
+      setError('كلمتا المرور غير متطابقتين.');
+      return;
+    }
+
     setBusy(true);
     setError('');
     try {
-      await api.resetPassword({ token, password, confirmPassword });
+      await api.resetPassword({
+        token,
+        password: normalizedPassword,
+        confirmPassword: normalizedConfirm,
+      });
       setDone(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
@@ -98,12 +114,14 @@ export default function ResetPasswordPage() {
                       id="new-password"
                       name="password"
                       type={showNewPassword ? 'text' : 'password'}
+                      dir={password ? 'ltr' : undefined}
                       autoComplete="new-password"
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
                       placeholder="8 أحرف على الأقل"
                       minLength={8}
+                      maxLength={128}
                       value={password}
                       onChange={(event) => setPassword(event.target.value)}
                       required
@@ -127,12 +145,14 @@ export default function ResetPasswordPage() {
                       id="confirm-password"
                       name="confirmPassword"
                       type={showConfirmPassword ? 'text' : 'password'}
+                      dir={confirmPassword ? 'ltr' : undefined}
                       autoComplete="new-password"
                       autoCapitalize="none"
                       autoCorrect="off"
                       spellCheck={false}
                       placeholder="أعد كتابة كلمة المرور الجديدة"
                       minLength={8}
+                      maxLength={128}
                       value={confirmPassword}
                       onChange={(event) => setConfirmPassword(event.target.value)}
                       required

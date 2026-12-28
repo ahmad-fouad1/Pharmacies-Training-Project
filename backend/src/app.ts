@@ -21,15 +21,13 @@ import { learningStatsRouter } from "./modules/learning-stats/learning-stats.rou
 import { studentRouter } from "./modules/students/student.routes";
 import { userRouter } from "./modules/users/user.routes";
 import { notificationsRouter } from "./modules/notifications/notifications.routes";
-import { startNotificationCronJobs } from "./modules/notifications/notifications.cron";
 
 export const app = express();
 
 app.disable("x-powered-by");
-// nginx is the only hop in front of the API, so the real client IP lives in the
-// last (i.e. first-from-right) X-Forwarded-For entry. Without this every student
-// behind that proxy shares one rate-limit bucket.
-app.set("trust proxy", 1);
+// Unwrap internal/Docker reverse proxies (both container nginx and any host TLS
+// proxy) so rate limiting keys on the real client IP rather than the bridge IP.
+app.set("trust proxy", env.TRUST_PROXY);
 app.use(helmet());
 app.use(
   cors({
@@ -82,5 +80,3 @@ app.use("/api/v1/notifications", notificationsRouter);
 
 app.use(notFound);
 app.use(errorHandler);
-
-startNotificationCronJobs();

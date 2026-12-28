@@ -60,7 +60,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     const handleUnauthorized = () => {
-      unregisterPushNotifications();
+      unregisterPushNotifications({ notifyServer: false });
       clearToken();
       setUser(null);
     };

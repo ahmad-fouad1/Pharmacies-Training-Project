@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Gender } from "@prisma/client";
 
-import { hashPassword } from "../../lib/password";
+import { normalizePhone, stripInvisibleChars } from "../../lib/identifiers";
+import { hashPassword, normalizePasswordForStorage } from "../../lib/password";
 import { prisma } from "../../lib/prisma";
 import type { ApiRole } from "../../lib/roles";
 import { isLearnerRole } from "../../lib/roles";
@@ -15,7 +16,7 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 function stringField(value: unknown): string {
-  return typeof value === "string" ? value.trim() : "";
+  return typeof value === "string" ? stripInvisibleChars(value).trim() : "";
 }
 
 export async function createUser(input: unknown) {
@@ -24,8 +25,9 @@ export async function createUser(input: unknown) {
   }
 
   const name = stringField(input.name);
-  const phone = stringField(input.phone);
-  const password = typeof input.password === "string" ? input.password : "";
+  const phone = normalizePhone(input.phone);
+  const rawPassword = typeof input.password === "string" ? input.password : "";
+  const password = normalizePasswordForStorage(rawPassword);
   const branchId = stringField(input.branchId);
   const jobId = stringField(input.jobId);
   const gender = input.gender;

@@ -77,7 +77,7 @@ paths:
               type: object
               properties:
                 name: { type: string, minLength: 1 }
-                password: { type: string, minLength: 4 }
+                password: { type: string, minLength: 8, maxLength: 128 }
                 phone:
                   type: string
                   description: Exactly 11 digits starting with 0.
@@ -89,7 +89,7 @@ paths:
               required: [name, password, phone, gender, branchId, jobId]
             example:
               name: Student Name
-              password: '1234'
+              password: 'password123'
               phone: '01012345678'
               gender: MALE
               branchId: brn_01
@@ -315,8 +315,8 @@ paths:
       tags: [Authentication]
       summary: Log in
       description: >-
-        Public, limited to 10 requests/min per IP. Login is by phone number and
-        password only — an email key in the body is rejected. Only ACTIVE
+        Public, limited to 10 failed requests/min per IP + identifier. Accepts
+        either phone number or email address together with password. Only ACTIVE
         accounts receive a token.
       security: []
       requestBody:
@@ -328,13 +328,17 @@ paths:
               properties:
                 phone:
                   type: string
-                  description: Exactly 11 digits starting with 0.
+                  description: Exactly 11 digits starting with 0 (mutually exclusive with email).
                   pattern: '^0\d{10}$'
-                password: { type: string }
-              required: [phone, password]
+                email:
+                  type: string
+                  format: email
+                  description: Account email address (mutually exclusive with phone).
+                password: { type: string, maxLength: 128 }
+              required: [password]
             example:
-              phone: '01000000001'
-              password: Admin123!
+              phone: '01000000003'
+              password: admin123
       responses:
         '200':
           description: Login successful.
@@ -342,7 +346,7 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/LoginResponse' }
         '400':
-          description: VALIDATION_ERROR (missing password, missing/malformed phone, or an unexpected email key — login is phone-only).
+          description: VALIDATION_ERROR (missing password, both/neither of phone and email provided, or malformed identifier).
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

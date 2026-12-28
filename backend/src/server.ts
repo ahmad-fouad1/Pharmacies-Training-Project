@@ -1,6 +1,9 @@
 import { app } from "./app";
 import { env } from "./config/env";
 import { prisma } from "./lib/prisma";
+import { startNotificationCronJobs } from "./modules/notifications/notifications.cron";
+
+startNotificationCronJobs();
 
 const server = app.listen(env.PORT, () => {
   console.log(`API listening on http://localhost:${env.PORT}`);

@@ -2,7 +2,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
-import { api } from '../../services/api/client';
+import {
+  api,
+  normalizeEgyptianPhoneInput,
+  normalizePasswordInput,
+} from '../../services/api/client';
 import logo from '../../assets/pharmacy-logo.jpeg';
 import type { Gender, ReferenceItem } from '../../types';
 
@@ -15,6 +19,7 @@ export default function CreateAccountPage() {
     branchId: '',
     gender: '' as Gender | '',
     password: '',
+    confirmPassword: '',
   });
 
   const [branches, setBranches] = useState<ReferenceItem[]>([]);
@@ -26,6 +31,7 @@ export default function CreateAccountPage() {
   const [createdPhone, setCreatedPhone] = useState('');
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false);
 
   const setField = (key: keyof typeof form, value: string) => {
     setForm((current) => ({ ...current, [key]: value }));
@@ -82,8 +88,22 @@ export default function CreateAccountPage() {
       setBusy(false);
       return;
     }
-    if (!/^0\d{10}$/.test(form.phone)) {
+    const normalizedPhone = normalizeEgyptianPhoneInput(form.phone);
+    if (!/^0\d{10}$/.test(normalizedPhone)) {
       setError('يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.');
+      setBusy(false);
+      return;
+    }
+
+    const normalizedPassword = normalizePasswordInput(form.password);
+    const normalizedConfirmPassword = normalizePasswordInput(form.confirmPassword);
+    if (normalizedPassword.length < 8 || normalizedPassword.length > 128) {
+      setError('يجب ألا تقل كلمة المرور عن 8 أحرف.');
+      setBusy(false);
+      return;
+    }
+    if (normalizedPassword !== normalizedConfirmPassword) {
+      setError('كلمتا المرور غير متطابقتين.');
       setBusy(false);
       return;
     }
@@ -91,13 +111,13 @@ export default function CreateAccountPage() {
     try {
       await api.register({
         name: form.name.trim(),
-        phone: form.phone,
+        phone: normalizedPhone,
         gender: form.gender,
         branchId: form.branchId,
         jobId: form.jobId,
-        password: form.password,
+        password: normalizedPassword,
       });
-      setCreatedPhone(form.phone);
+      setCreatedPhone(normalizedPhone);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
     } finally {
@@ -207,7 +227,7 @@ export default function CreateAccountPage() {
                   placeholder="01012345678"
                   value={form.phone}
                   onChange={(event) =>
-                    setField('phone', event.target.value.replace(/\D/g, '').slice(0, 11))
+                    setField('phone', normalizeEgyptianPhoneInput(event.target.value))
                   }
                   required
                 />
@@ -306,6 +326,7 @@ export default function CreateAccountPage() {
                   id="create-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
+                  dir={form.password ? 'ltr' : undefined}
                   autoComplete="new-password"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -322,6 +343,37 @@ export default function CreateAccountPage() {
                   type="button"
                   aria-label={showPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
                   onClick={() => setShowPassword((value) => !value)}
+                >
+                  <Icon name="eye" />
+                </button>
+              </div>
+            </div>
+
+            <div className="form-field">
+              <label htmlFor="confirm-create-password">تأكيد كلمة المرور</label>
+              <div className="input-wrap has-eye">
+                <Icon name="lock" />
+                <input
+                  id="confirm-create-password"
+                  name="confirmPassword"
+                  type={showConfirmPassword ? 'text' : 'password'}
+                  dir={form.confirmPassword ? 'ltr' : undefined}
+                  autoComplete="new-password"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="أعد كتابة كلمة المرور"
+                  minLength={8}
+                  maxLength={128}
+                  value={form.confirmPassword}
+                  onChange={(event) => setField('confirmPassword', event.target.value)}
+                  required
+                />
+                <button
+                  className="auth-eye"
+                  type="button"
+                  aria-label={showConfirmPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                  onClick={() => setShowConfirmPassword((value) => !value)}
                 >
                   <Icon name="eye" />
                 </button>

@@ -6,7 +6,8 @@ import { prisma } from "../../lib/prisma";
 import { LEARNER_PRISMA_ROLES, isLearnerRole, type ApiRole } from "../../lib/roles";
 import { removeStoredFiles } from "../../lib/storage";
 import { AppError } from "../../middleware/error";
-import { hashPassword } from "../../lib/password";
+import { normalizeEmail } from "../../lib/identifiers";
+import { hashPassword, normalizePasswordForStorage } from "../../lib/password";
 import { autoAssignPathsToUser } from "../learning-paths/auto-assign.service";
 import type {
   PromoteStudentInput,
@@ -178,10 +179,15 @@ export async function promoteStudent(id: string, input: PromoteStudentInput) {
     );
   }
 
+  const normalizedEmail = normalizeEmail(input.email);
+
   // User.email is unique, so a lost race falls through to the P2002 handler;
   // this pre-read just gives the common case a clearer message.
   const emailOwner = await prisma.user.findFirst({
-    where: { email: input.email, NOT: { id } },
+    where: {
+      email: { equals: normalizedEmail, mode: "insensitive" },
+      NOT: { id },
+    },
     select: { id: true },
   });
   if (emailOwner) {
@@ -195,7 +201,7 @@ export async function promoteStudent(id: string, input: PromoteStudentInput) {
   // authenticate rejects non-active accounts, so a promoted INACTIVE/SUSPENDED student would otherwise be an admin who cannot log in.
   return prisma.user.update({
     where: { id },
-    data: { role: "ADMIN", status: "ACTIVE", email: input.email },
+    data: { role: "ADMIN", status: "ACTIVE", email: normalizedEmail },
     select: studentSelect,
   });
 }
@@ -366,9 +372,14 @@ export async function updateStudentEmail(studentId: string, email: string) {
     throw new AppError(400, "INVALID_ROLE", "Can only update email for learner accounts.");
   }
 
+  const normalizedEmail = normalizeEmail(email);
+
   // Check if email is already in use
   const existing = await prisma.user.findFirst({
-    where: { email: email.toLowerCase(), id: { not: studentId } },
+    where: {
+      email: { equals: normalizedEmail, mode: "insensitive" },
+      id: { not: studentId },
+    },
     select: { id: true },
   });
 
@@ -382,7 +393,7 @@ export async function updateStudentEmail(studentId: string, email: string) {
   try {
     return await prisma.user.update({
       where: { id: studentId },
-      data: { email: email.toLowerCase() },
+      data: { email: normalizedEmail },
       select: { id: true, name: true, email: true },
     });
   } catch (error) {
@@ -405,7 +416,8 @@ export async function updateStudentEmail(studentId: string, email: string) {
  * requiring a token.
  */
 export async function adminResetPassword(userId: string, newPassword: string) {
-  if (newPassword.length < 8 || newPassword.length > 128) {
+  const normalizedPassword = normalizePasswordForStorage(newPassword);
+  if (normalizedPassword.length < 8 || normalizedPassword.length > 128) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
@@ -422,7 +434,7 @@ export async function adminResetPassword(userId: string, newPassword: string) {
     throw new AppError(404, "USER_NOT_FOUND", "The user was not found.");
   }
 
-  const passwordHash = await hashPassword(newPassword);
+  const passwordHash = await hashPassword(normalizedPassword);
 
   await prisma.user.update({
     where: { id: userId },

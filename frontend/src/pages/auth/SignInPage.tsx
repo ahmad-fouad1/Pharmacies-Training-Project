@@ -21,10 +21,31 @@ export default function SignInPage() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy || loading) return;
+
+    // Browser autofill and mobile password managers can populate DOM inputs
+    // without dispatching a synthetic event React tracks; prefer any non-empty
+    // DOM value that diverged from React state so saved credentials submit cleanly.
+    const formData = new FormData(event.currentTarget);
+    const domIdentifier =
+      typeof formData.get('identifier') === 'string'
+        ? (formData.get('identifier') as string)
+        : '';
+    const domPassword =
+      typeof formData.get('password') === 'string'
+        ? (formData.get('password') as string)
+        : '';
+    const effectiveIdentifier =
+      domIdentifier && domIdentifier !== identifier ? domIdentifier : identifier;
+    const effectivePassword =
+      domPassword && domPassword !== password ? domPassword : password;
+
+    if (effectiveIdentifier !== identifier) setIdentifier(effectiveIdentifier);
+    if (effectivePassword !== password) setPassword(effectivePassword);
+
     setBusy(true);
     setError('');
     try {
-      const signedIn = await login(identifier.trim(), password);
+      const signedIn = await login(effectiveIdentifier.trim(), effectivePassword);
       navigate(signedIn.role === 'ADMIN' ? '/dashboard' : '/me', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'حدث خطأ غير متوقع، حاول مرة أخرى.');
@@ -89,6 +110,7 @@ export default function SignInPage() {
                   id="password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
+                  dir={password ? 'ltr' : undefined}
                   autoComplete="current-password"
                   autoCapitalize="none"
                   autoCorrect="off"

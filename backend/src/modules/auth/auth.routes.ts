@@ -1,6 +1,7 @@
 import { Router } from "express";
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
+import { normalizeLoginInput } from "../../lib/identifiers";
 import { authenticate } from "../../middleware/auth";
 import {
   forgotPassword,
@@ -23,6 +24,18 @@ const rateLimitMessage = {
 const loginRateLimit = rateLimit({
   windowMs: 60_000,
   limit: 10,
+  skipSuccessfulRequests: true,
+  keyGenerator: (req) => {
+    const ipKey = ipKeyGenerator(req.ip ?? "127.0.0.1");
+    if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
+      const { phone, email } = normalizeLoginInput(
+        req.body as { phone?: unknown; email?: unknown },
+      );
+      const target = phone || email;
+      if (target) return `${ipKey}:${target}`;
+    }
+    return ipKey;
+  },
   standardHeaders: true,
   legacyHeaders: false,
   message: rateLimitMessage,

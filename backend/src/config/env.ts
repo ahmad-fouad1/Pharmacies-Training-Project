@@ -29,6 +29,20 @@ const schema = z.object({
     .string()
     .default("http://localhost:3000"),
 
+  // Proxy hops or subnet ranges Express trusts for X-Forwarded-For (rate limiting).
+  // Trusting loopback/linklocal/uniquelocal safely unwraps both Docker-nginx and
+  // host-level reverse proxies without trusting spoofed headers from public IPs.
+  TRUST_PROXY: z
+    .string()
+    .default("loopback, linklocal, uniquelocal")
+    .transform((value): boolean | number | string => {
+      const trimmed = value.trim();
+      if (trimmed.toLowerCase() === "false") return false;
+      if (trimmed.toLowerCase() === "true") return "loopback, linklocal, uniquelocal";
+      if (/^\d+$/.test(trimmed)) return Number(trimmed);
+      return trimmed;
+    }),
+
   // Root of submission attachment storage. The database only ever holds paths
   // relative to this directory, so moving the folder alongside the env var is a
   // complete relocation of every uploaded file.

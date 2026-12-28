@@ -69,7 +69,7 @@ account exists until an administrator approves it.
 ```json
 {
   "name": "Student Name",
-  "password": "1234",
+  "password": "password123",
   "phone": "01012345678",
   "gender": "MALE",
   "branchId": "existing-branch-id",
@@ -77,7 +77,7 @@ account exists until an administrator approves it.
 }
 ```
 
-Validation: phone is exactly 11 digits starting with `0`; password at least four
+Validation: phone is exactly 11 digits starting with `0`; password 8–128
 characters; gender `MALE` or `FEMALE`; branch and job must exist
 (`404 BRANCH_NOT_FOUND` / `JOB_NOT_FOUND`). A phone already used by an account
 or by another pending request returns `409 ACCOUNT_ALREADY_EXISTS`. → `201 {
@@ -845,13 +845,10 @@ another account already holds the address.
 ### `POST /students/:id/reset-password` — admin password reset
 
 Admin-only, no token required. Body `{ "password": "…" }` (8–128 characters).
-Sets a new bcrypt hash so the student can sign in immediately; unlike
-`POST /auth/reset-password` nothing is emailed and the account is not activated.
-Only learner accounts are eligible — resetting an administrator's password
-must go through the emailed reset flow, so one admin cannot silently take over a
-peer account (`403 ADMIN_RESET_NOT_ALLOWED`). → `200 { success, userName }`.
-Note that access tokens already issued to the student stay valid until they
-expire; tokens are stateless JWTs.
+Sets a new bcrypt hash and increments `tokenVersion` (immediately revoking
+previously issued JWTs for that account) so the user can sign in with the new
+password right away; unlike `POST /auth/reset-password` nothing is emailed and
+the account is not activated. → `200 { success, userName }`.
 
 ## Error code index
 

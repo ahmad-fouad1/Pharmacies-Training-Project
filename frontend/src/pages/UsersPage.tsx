@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 
-import { api } from '../services/api/client';
+import { api, normalizePasswordInput } from '../services/api/client';
 import { Icon } from '../components/ui/Icons';
 import WhatsAppButton from '../components/ui/WhatsAppButton';
 import AutoAssignApproveDialog from '../features/account-requests/AutoAssignApproveDialog';
@@ -169,6 +169,8 @@ export default function UsersPage() {
   const [passwordDialogName, setPasswordDialogName] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showResetNewPassword, setShowResetNewPassword] = useState(false);
+  const [showResetConfirmPassword, setShowResetConfirmPassword] = useState(false);
   const [passwordError, setPasswordError] = useState('');
   const passwordRef = useRef<HTMLDialogElement>(null);
 
@@ -496,6 +498,8 @@ export default function UsersPage() {
     setPasswordDialogName(detail.name);
     setNewPassword('');
     setConfirmPassword('');
+    setShowResetNewPassword(false);
+    setShowResetConfirmPassword(false);
     setPasswordError('');
     passwordRef.current?.showModal();
   };
@@ -506,22 +510,26 @@ export default function UsersPage() {
     setPasswordDialogName('');
     setNewPassword('');
     setConfirmPassword('');
+    setShowResetNewPassword(false);
+    setShowResetConfirmPassword(false);
     setPasswordError('');
   };
 
   const submitPassword = async () => {
-    if (newPassword.length < 8) {
+    const normalizedNew = normalizePasswordInput(newPassword);
+    const normalizedConfirm = normalizePasswordInput(confirmPassword);
+    if (normalizedNew.length < 8 || normalizedNew.length > 128) {
       setPasswordError('يجب ألا تقل كلمة المرور عن 8 أحرف.');
       return;
     }
-    if (newPassword !== confirmPassword) {
+    if (normalizedNew !== normalizedConfirm) {
       setPasswordError('كلمتا المرور غير متطابقتين.');
       return;
     }
 
     setBusyId(passwordDialogId);
     try {
-      await api.adminResetPassword(passwordDialogId, newPassword);
+      await api.adminResetPassword(passwordDialogId, normalizedNew);
       show('تمت إعادة تعيين كلمة المرور بنجاح.', 'success');
       notifyDataChanged();
       closePasswordDialog();
@@ -1455,6 +1463,7 @@ export default function UsersPage() {
             <input
               id="user-email"
               type="email" dir="ltr"
+              autoComplete="off"
               value={newEmail}
               onChange={(e) => setNewEmail(e.target.value)}
               placeholder="البريد الإلكتروني للمستخدم"
@@ -1499,37 +1508,71 @@ export default function UsersPage() {
           <p className="dialog-note">
             عيّن كلمة مرور جديدة لهذا المستخدم. سيحتاج إليها لتسجيل الدخول.
           </p>
-          <div className="form-field">
-            <label htmlFor="user-new-password">كلمة المرور الجديدة</label>
-            <input
-              id="user-new-password"
-              type="password" dir="auto"
-              autoComplete="new-password"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              value={newPassword}
-              onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="أدخل كلمة المرور الجديدة"
-              minLength={8}
-              maxLength={128}
-            />
-            <small>يجب ألا تقل عن 8 أحرف.</small>
-          </div>
-          <div className="form-field">
-            <label htmlFor="user-confirm-password">تأكيد كلمة المرور</label>
-            <input
-              id="user-confirm-password"
-              type="password" dir="auto"
-              autoComplete="new-password"
-              autoCapitalize="none"
-              autoCorrect="off"
-              spellCheck={false}
-              value={confirmPassword}
-              onChange={(e) => setConfirmPassword(e.target.value)}
-              placeholder="أعد إدخال كلمة المرور الجديدة"
-            />
-          </div>
+          {passwordDialogId && (
+            <>
+              <div className="form-field">
+                <label htmlFor="user-new-password">كلمة المرور الجديدة</label>
+                <div className="input-wrap has-eye">
+                  <Icon name="lock" />
+                  <input
+                    id="user-new-password"
+                    type={showResetNewPassword ? 'text' : 'password'}
+                    dir={newPassword ? 'ltr' : undefined}
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="أدخل كلمة المرور الجديدة"
+                    minLength={8}
+                    maxLength={128}
+                  />
+                  <button
+                    className="auth-eye"
+                    type="button"
+                    aria-label={showResetNewPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    onClick={() => setShowResetNewPassword((value) => !value)}
+                  >
+                    <Icon name="eye" />
+                  </button>
+                </div>
+                <small>يجب ألا تقل عن 8 أحرف.</small>
+              </div>
+              <div className="form-field">
+                <label htmlFor="user-confirm-password">تأكيد كلمة المرور</label>
+                <div className="input-wrap has-eye">
+                  <Icon name="lock" />
+                  <input
+                    id="user-confirm-password"
+                    type={showResetConfirmPassword ? 'text' : 'password'}
+                    dir={confirmPassword ? 'ltr' : undefined}
+                    autoComplete="off"
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="أعد إدخال كلمة المرور الجديدة"
+                    minLength={8}
+                    maxLength={128}
+                  />
+                  <button
+                    className="auth-eye"
+                    type="button"
+                    aria-label={showResetConfirmPassword ? 'إخفاء كلمة المرور' : 'إظهار كلمة المرور'}
+                    onClick={() => setShowResetConfirmPassword((value) => !value)}
+                  >
+                    <Icon name="eye" />
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
           {passwordError && (
             <p className="dialog-error" role="alert">
               <Icon name="close" />
