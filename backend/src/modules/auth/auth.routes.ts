@@ -4,6 +4,7 @@ import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { normalizeLoginInput } from "../../lib/identifiers";
 import { authenticate } from "../../middleware/auth";
 import {
+  directResetPassword,
   forgotPassword,
   login,
   resetPassword,
@@ -82,5 +83,12 @@ authRouter.post("/forgot-password", forgotPasswordRateLimit, async (req, res) =>
 // Body: { token, password, confirmPassword }
 authRouter.post("/reset-password", resetPasswordRateLimit, async (req, res) => {
   const result = await resetPassword(req.body);
+  return res.status(200).json(result);
+});
+
+// POST /api/v1/auth/direct-reset-password
+// Body: { identifier (or phone/email), password, confirmPassword }
+authRouter.post("/direct-reset-password", resetPasswordRateLimit, async (req, res) => {
+  const result = await directResetPassword(req.body);
   return res.status(200).json(result);
 });

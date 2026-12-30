@@ -56,6 +56,7 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/auth/login',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/auth/direct-reset-password',
   '/users',
   '/reference-data/branches',
   '/reference-data/jobs',
@@ -287,6 +288,18 @@ export const api = {
     return request<{ message: string }>('/auth/reset-password', {
       method: 'POST',
       body: JSON.stringify(input),
+    });
+  },
+
+  directResetPassword(input: { identifier: string; password: string; confirmPassword: string }) {
+    const body = {
+      ...normalizeLoginIdentifier(input.identifier),
+      password: input.password,
+      confirmPassword: input.confirmPassword,
+    };
+    return request<{ message: string }>('/auth/direct-reset-password', {
+      method: 'POST',
+      body: JSON.stringify(body),
     });
   },
 

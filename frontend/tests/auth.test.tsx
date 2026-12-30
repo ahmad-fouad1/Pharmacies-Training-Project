@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuthProvider, useAuth } from '../src/contexts/AuthContext';
 import { AUTH_UNAUTHORIZED_EVENT } from '../src/lib/events';
 import CreateAccountPage from '../src/pages/auth/CreateAccountPage';
+import ForgotPasswordPage from '../src/pages/auth/ForgotPasswordPage';
 import SignInPage from '../src/pages/auth/SignInPage';
 import {
   ApiError,
@@ -736,5 +737,116 @@ describe('AuthProvider session resilience', () => {
     await waitFor(() => {
       expect(screen.getByText('signed-out')).toBeInTheDocument();
     });
+  });
+});
+
+describe('ForgotPasswordPage direct reset and admin email fallback', () => {
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    clearToken();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    clearToken();
+  });
+
+  it('submits direct reset with normalized identifier and canonical password without attaching stale Authorization header', async () => {
+    setToken('stale-jwt');
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ message: 'Password has been reset successfully.' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/forgot-password']}>
+        <ForgotPasswordPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByLabelText('البريد الإلكتروني أو رقم الهاتف'), {
+      target: { value: '٠١٠١٢٣٤٥٦٧٨' },
+    });
+    fireEvent.change(screen.getByLabelText('كلمة المرور الجديدة'), {
+      target: { value: 'Pass١٢٣٤' },
+    });
+    fireEvent.change(screen.getByLabelText('تأكيد كلمة المرور'), {
+      target: { value: 'Pass1234' },
+    });
+    fireEvent.submit(document.querySelector('form.auth-form')!);
+
+    await waitFor(() => {
+      expect(screen.getByText(/تم تحديث كلمة المرور/)).toBeInTheDocument();
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url.endsWith('/auth/direct-reset-password')).toBe(true);
+    expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+    expect(JSON.parse(init.body as string)).toEqual({
+      identifier: '01012345678',
+      password: 'Pass1234',
+      confirmPassword: 'Pass1234',
+    });
+  });
+
+  it('rejects mismatched passwords client-side without calling fetch', async () => {
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/forgot-password']}>
+        <ForgotPasswordPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.change(screen.getByLabelText('البريد الإلكتروني أو رقم الهاتف'), {
+      target: { value: '01012345678' },
+    });
+    fireEvent.change(screen.getByLabelText('كلمة المرور الجديدة'), {
+      target: { value: 'Pass1234' },
+    });
+    fireEvent.change(screen.getByLabelText('تأكيد كلمة المرور'), {
+      target: { value: 'Pass9999' },
+    });
+    fireEvent.submit(document.querySelector('form.auth-form')!);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain('كلمتا المرور غير متطابقتين.');
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('switches to admin email mode and submits POST /auth/forgot-password', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ message: 'sent' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/forgot-password']}>
+        <ForgotPasswordPage />
+      </MemoryRouter>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'إعادة التعيين عبر البريد الإلكتروني' }));
+    fireEvent.change(screen.getByLabelText('البريد الإلكتروني'), {
+      target: { value: 'admin@pharmacy.com' },
+    });
+    fireEvent.submit(document.querySelector('form.auth-form')!);
+
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toBeInTheDocument();
+    });
+
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url.endsWith('/auth/forgot-password')).toBe(true);
+    expect(JSON.parse(init.body as string)).toEqual({ email: 'admin@pharmacy.com' });
   });
 });

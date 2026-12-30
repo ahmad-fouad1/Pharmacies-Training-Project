@@ -23,7 +23,7 @@ import {
 } from "../src/lib/password";
 import { prisma } from "../src/lib/prisma";
 import { AppError } from "../src/middleware/error";
-import { login } from "../src/modules/auth/auth.service";
+import { directResetPassword, login } from "../src/modules/auth/auth.service";
 import { adminResetPasswordSchema } from "../src/modules/students/student.schemas";
 import { createUser } from "../src/modules/users/user.service";
 
@@ -502,4 +502,173 @@ describe("Concurrent createUser deduplication", () => {
       }
     },
   );
+});
+
+describe("directResetPassword (non-admin password reset without verification)", () => {
+  it("validates identifier, password length, and password confirmation", async () => {
+    for (const payload of [
+      { identifier: "   ", password: "NewPassword1!", confirmPassword: "NewPassword1!" },
+      { identifier: "01012345678", password: "short", confirmPassword: "short" },
+      { identifier: "01012345678", password: "NewPassword1!", confirmPassword: "OtherPassword1!" },
+    ]) {
+      await assert.rejects(
+        () => directResetPassword(payload),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 400);
+          return true;
+        },
+      );
+    }
+
+    await assert.rejects(
+      () =>
+        directResetPassword({
+          identifier: "01012345678",
+          password: "NewPassword1!",
+          confirmPassword: "OtherPassword1!",
+        }),
+      (error: unknown) => {
+        assert.ok(error instanceof AppError);
+        assert.equal(error.code, "PASSWORD_MISMATCH");
+        return true;
+      },
+    );
+  });
+
+  it("resets password for active STUDENT (by phone) and MANAGER (by email) and rejects ADMIN, inactive, and unknown accounts", async () => {
+    const records = new Map<string, { id: string; phone: string; email: string | null; role: string; status: string }>([
+      ["student", { id: "u-student", phone: "01012345678", email: null, role: "STUDENT", status: "ACTIVE" }],
+      ["manager", { id: "u-manager", phone: "01087654321", email: "mgr@pharmacy.com", role: "MANAGER", status: "ACTIVE" }],
+      ["admin", { id: "u-admin", phone: "01099999999", email: "admin@pharmacy.com", role: "ADMIN", status: "ACTIVE" }],
+      ["inactive", { id: "u-inactive", phone: "01055555555", email: null, role: "STUDENT", status: "INACTIVE" }],
+      ["suspended", { id: "u-suspended", phone: "01066666666", email: null, role: "STUDENT", status: "SUSPENDED" }],
+    ]);
+
+    const userUpdates: Array<{ where: { id: string }; data: { passwordHash: string; tokenVersion: { increment: number } } }> = [];
+    const tokenInvalidations: Array<{ where: { userId: string; usedAt: null }; data: { usedAt: Date } }> = [];
+
+    const mutablePrisma = prisma as unknown as Record<string, unknown>;
+    const origUser = prisma.user;
+    const origTransaction = prisma.$transaction;
+
+    mutablePrisma.user = {
+      findFirst: async (args: {
+        where: { OR: Array<{ phone?: { equals: string }; email?: { equals: string } }> };
+      }) => {
+        const phoneEq = args.where.OR[0]?.phone?.equals?.toLowerCase();
+        const emailEq = args.where.OR[1]?.email?.equals?.toLowerCase();
+        for (const rec of records.values()) {
+          if (rec.phone.toLowerCase() === phoneEq || rec.email?.toLowerCase() === emailEq) {
+            return { id: rec.id, role: rec.role, status: rec.status };
+          }
+        }
+        return null;
+      },
+    };
+
+    mutablePrisma.$transaction = async (callback: (tx: unknown) => Promise<unknown>) => {
+      const tx = {
+        user: {
+          update: async (args: {
+            where: { id: string };
+            data: { passwordHash: string; tokenVersion: { increment: number } };
+          }) => {
+            userUpdates.push(args);
+            return {};
+          },
+        },
+        passwordResetToken: {
+          updateMany: async (args: { where: { userId: string; usedAt: null }; data: { usedAt: Date } }) => {
+            tokenInvalidations.push(args);
+            return { count: 1 };
+          },
+        },
+      };
+      return callback(tx);
+    };
+
+    try {
+      // STUDENT by phone (with Arabic-Indic digits)
+      const studentRes = await directResetPassword({
+        identifier: "٠١٠١٢٣٤٥٦٧٨",
+        password: "NewPass١٢٣٤",
+        confirmPassword: "NewPass1234",
+      });
+      assert.equal(studentRes.message, "Password has been reset successfully.");
+      assert.equal(userUpdates.length, 1);
+      assert.equal(userUpdates[0].where.id, "u-student");
+      assert.deepEqual(userUpdates[0].data.tokenVersion, { increment: 1 });
+      const studentMatch = await verifyPasswordWithFallback("NewPass1234", userUpdates[0].data.passwordHash);
+      assert.equal(studentMatch.matched, true);
+      assert.equal(tokenInvalidations[0].where.userId, "u-student");
+
+      // MANAGER by email (case-insensitive)
+      const managerRes = await directResetPassword({
+        identifier: "MGR@PHARMACY.COM",
+        password: "ManagerPass1!",
+        confirmPassword: "ManagerPass1!",
+      });
+      assert.equal(managerRes.message, "Password has been reset successfully.");
+      assert.equal(userUpdates.length, 2);
+      assert.equal(userUpdates[1].where.id, "u-manager");
+      assert.deepEqual(userUpdates[1].data.tokenVersion, { increment: 1 });
+      const managerMatch = await verifyPasswordWithFallback("ManagerPass1!", userUpdates[1].data.passwordHash);
+      assert.equal(managerMatch.matched, true);
+      assert.equal(tokenInvalidations[1].where.userId, "u-manager");
+
+      // ADMIN rejected
+      await assert.rejects(
+        () =>
+          directResetPassword({
+            identifier: "admin@pharmacy.com",
+            password: "NewPassword1!",
+            confirmPassword: "NewPassword1!",
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 403);
+          assert.equal(error.code, "ADMIN_RESET_NOT_ALLOWED");
+          return true;
+        },
+      );
+
+      // INACTIVE & SUSPENDED rejected
+      for (const phone of ["01055555555", "01066666666"]) {
+        await assert.rejects(
+          () =>
+            directResetPassword({
+              identifier: phone,
+              password: "NewPassword1!",
+              confirmPassword: "NewPassword1!",
+            }),
+          (error: unknown) => {
+            assert.ok(error instanceof AppError);
+            assert.equal(error.status, 403);
+            assert.equal(error.code, "ACCOUNT_NOT_ACTIVE");
+            return true;
+          },
+        );
+      }
+
+      // Unknown rejected
+      await assert.rejects(
+        () =>
+          directResetPassword({
+            identifier: "01000000000",
+            password: "NewPassword1!",
+            confirmPassword: "NewPassword1!",
+          }),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 404);
+          assert.equal(error.code, "USER_NOT_FOUND");
+          return true;
+        },
+      );
+    } finally {
+      mutablePrisma.user = origUser;
+      mutablePrisma.$transaction = origTransaction;
+    }
+  });
 });

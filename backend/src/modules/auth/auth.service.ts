@@ -383,3 +383,100 @@ export async function resetPassword(input: unknown) {
 
   return { message: "Password has been reset successfully." };
 }
+
+export async function directResetPassword(input: unknown) {
+  if (!isObject(input)) {
+    throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
+  }
+
+  const { identifier } = normalizeLoginInput(input);
+  const rawPassword = typeof input.password === "string" ? input.password : "";
+  const rawConfirmPassword =
+    typeof input.confirmPassword === "string" ? input.confirmPassword : "";
+  const password = normalizePasswordForStorage(rawPassword);
+  const confirmPassword = normalizePasswordForStorage(rawConfirmPassword);
+
+  if (!identifier || !password || !confirmPassword) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "identifier, password and confirmPassword are required.",
+    );
+  }
+
+  if (identifier.length > 255) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Identifier must not exceed 255 characters.",
+    );
+  }
+
+  if (rawPassword.length > 256 || password.length < 8 || password.length > 128) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Password must be between 8 and 128 characters long.",
+    );
+  }
+
+  if (password !== confirmPassword) {
+    throw new AppError(400, "PASSWORD_MISMATCH", "Passwords do not match.");
+  }
+
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phone: { equals: identifier, mode: "insensitive" } },
+        { email: { equals: identifier, mode: "insensitive" } },
+      ],
+    },
+    select: {
+      id: true,
+      role: true,
+      status: true,
+    },
+  });
+
+  if (!user) {
+    throw new AppError(404, "USER_NOT_FOUND", "No account found for this identifier.");
+  }
+
+  if (user.role === "ADMIN") {
+    throw new AppError(
+      403,
+      "ADMIN_RESET_NOT_ALLOWED",
+      "Admin accounts cannot use direct password reset.",
+    );
+  }
+
+  if (user.status !== "ACTIVE") {
+    throw new AppError(
+      403,
+      "ACCOUNT_NOT_ACTIVE",
+      user.status === "SUSPENDED"
+        ? "This account is suspended."
+        : "This account is inactive.",
+    );
+  }
+
+  const passwordHash = await hashPassword(password);
+  const now = new Date();
+
+  await prisma.$transaction(async (tx) => {
+    await tx.user.update({
+      where: { id: user.id },
+      data: { passwordHash, tokenVersion: { increment: 1 } },
+    });
+
+    await tx.passwordResetToken.updateMany({
+      where: {
+        userId: user.id,
+        usedAt: null,
+      },
+      data: { usedAt: now },
+    });
+  });
+
+  return { message: "Password has been reset successfully." };
+}
