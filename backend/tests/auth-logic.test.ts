@@ -1,9 +1,10 @@
-import "./env-setup";
+import { INTEGRATION_DATABASE_URL } from "./env-setup";
 
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { IncomingMessage, ServerResponse } from "node:http";
 import { Socket } from "node:net";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 
@@ -20,10 +21,15 @@ import {
   normalizePasswordForStorage,
   verifyPasswordWithFallback,
 } from "../src/lib/password";
+import { prisma } from "../src/lib/prisma";
 import { AppError } from "../src/middleware/error";
 import { login } from "../src/modules/auth/auth.service";
 import { adminResetPasswordSchema } from "../src/modules/students/student.schemas";
 import { createUser } from "../src/modules/users/user.service";
+
+const SKIP_DB = INTEGRATION_DATABASE_URL
+  ? false
+  : "USE_TEST_DB is not set — integration suite skipped";
 
 describe("JWT helpers", () => {
   it("signs tokens with HS256 and preserves sub, role, and ver", () => {
@@ -46,16 +52,31 @@ describe("JWT helpers", () => {
 });
 
 describe("Identifier normalization (WhatsApp BiDi marks, Arabic digits, prefixes)", () => {
-  it("normalizes Egyptian phones with BiDi marks, spaces, +20 prefix, and Arabic/Persian digits", () => {
+  it("normalizes Egyptian phones with BiDi marks, spaces, +20/+200/200 prefixes, and Arabic/Persian digits", () => {
     assert.equal(normalizePhone("\u202A01012345678\u202C"), "01012345678");
     assert.equal(normalizePhone("\u200E+20 101-234-5678\u200F"), "01012345678");
+    assert.equal(normalizePhone("+2001012345678"), "01012345678");
+    assert.equal(normalizePhone("2001012345678"), "01012345678");
+    assert.equal(normalizePhone("002001012345678"), "01012345678");
     assert.equal(normalizePhone("٠٠٢٠ ١٠١ ٢٣٤ ٥٦٧٨"), "01012345678");
     assert.equal(normalizePhone("۰۱۰۱۲۳۴۵۶۷۸"), "01012345678");
   });
 
-  it("rescues phone numbers misclassified under email due to BiDi marks", () => {
+  it("rescues phone numbers and classifies malformed +-prefixed numbers as phone instead of email", () => {
     assert.deepEqual(
       normalizeLoginInput({ email: "\u202A01012345678\u202C" }),
+      { phone: "01012345678", email: "" },
+    );
+    assert.deepEqual(
+      normalizeLoginInput({ email: "+20101234567" }),
+      { phone: "+20101234567", email: "" },
+    );
+    assert.deepEqual(
+      normalizeLoginInput({ email: " +20 101-234-567 " }),
+      { phone: "+20101234567", email: "" },
+    );
+    assert.deepEqual(
+      normalizeLoginInput({ email: "\u200E+2001012345678\u200E" }),
       { phone: "01012345678", email: "" },
     );
     assert.deepEqual(
@@ -118,6 +139,27 @@ describe("Password canonicalization and repeated login fallback verification", (
 });
 
 describe("Auth password validation", () => {
+  it("rejects malformed +-prefixed phone login inputs with phone VALIDATION_ERROR", async () => {
+    for (const payload of [
+      { email: "+20101234567", password: "TestPass123!" },
+      { phone: "+20101234567", password: "TestPass123!" },
+    ]) {
+      await assert.rejects(
+        () => login(payload),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 400);
+          assert.equal(error.code, "VALIDATION_ERROR");
+          assert.equal(
+            error.message,
+            "Phone number must contain exactly 11 digits and start with 0.",
+          );
+          return true;
+        },
+      );
+    }
+  });
+
   it("rejects login passwords longer than 128 characters", async () => {
     await assert.rejects(
       () => login({ phone: "01012345678", password: "a".repeat(129) }),
@@ -269,4 +311,155 @@ describe("Reverse-proxy IP unwrapping and scoped login rate limiting", () => {
     });
     assert.equal(otherClientSameProxy.status, 400);
   });
+});
+
+describe("Concurrent createUser deduplication", () => {
+  it("serializes concurrent createUser calls per phone with an advisory lock and rejects the second with 409 ACCOUNT_ALREADY_EXISTS", async () => {
+    let pendingRow: { id: string; phone: string; status: string } | null = null;
+    let lockQueue: Promise<void> = Promise.resolve();
+    const advisoryLockCalls: string[] = [];
+
+    const mutablePrisma = prisma as unknown as Record<string, unknown>;
+    const origBranch = prisma.branch;
+    const origJob = prisma.job;
+    const origUser = prisma.user;
+    const origAccountRequest = prisma.accountRequest;
+    const origTransaction = prisma.$transaction;
+
+    mutablePrisma.branch = { findUnique: async () => ({ id: "branch-1" }) };
+    mutablePrisma.job = { findUnique: async () => ({ id: "job-1" }) };
+    mutablePrisma.user = { findUnique: async () => null };
+    mutablePrisma.accountRequest = { findFirst: async () => pendingRow };
+    mutablePrisma.$transaction = async (callback: (tx: unknown) => Promise<unknown>) => {
+      let releaseLock!: () => void;
+      const waitForLock = lockQueue;
+      lockQueue = new Promise<void>((resolve) => {
+        releaseLock = resolve;
+      });
+
+      let acquiredLock = false;
+      const tx = {
+        $executeRaw: async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const sql = strings.join("?");
+          assert.match(sql, /pg_advisory_xact_lock\s*\(\s*hashtext\s*\(/i);
+          advisoryLockCalls.push(String(values[0] ?? ""));
+          await waitForLock;
+          acquiredLock = true;
+          return 0;
+        },
+        user: {
+          findUnique: async () => null,
+        },
+        accountRequest: {
+          findFirst: async () => pendingRow,
+          create: async ({
+            data,
+          }: {
+            data: { id: string; name: string; phone: string; gender: string; status: string };
+          }) => {
+            pendingRow = { id: data.id, phone: data.phone, status: data.status };
+            return {
+              ...pendingRow,
+              name: data.name,
+              gender: data.gender,
+              requestedAt: new Date(),
+              branch: { id: "branch-1", name: "Main Branch" },
+              job: { id: "job-1", name: "Pharmacist" },
+            };
+          },
+        },
+      };
+
+      try {
+        return await callback(tx);
+      } finally {
+        if (!acquiredLock) {
+          await waitForLock;
+        }
+        releaseLock();
+      }
+    };
+
+    try {
+      const payload = {
+        name: "Concurrent Student",
+        phone: "01099887766",
+        password: "Password123!",
+        gender: "MALE",
+        branchId: "branch-1",
+        jobId: "job-1",
+      };
+
+      const results = await Promise.allSettled([createUser(payload), createUser(payload)]);
+      const fulfilled = results.filter((r) => r.status === "fulfilled");
+      const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+
+      assert.equal(fulfilled.length, 1);
+      assert.equal(rejected.length, 1);
+      assert.ok(rejected[0].reason instanceof AppError);
+      assert.equal(rejected[0].reason.status, 409);
+      assert.equal(rejected[0].reason.code, "ACCOUNT_ALREADY_EXISTS");
+      assert.deepEqual(advisoryLockCalls, ["01099887766", "01099887766"]);
+    } finally {
+      mutablePrisma.branch = origBranch;
+      mutablePrisma.job = origJob;
+      mutablePrisma.user = origUser;
+      mutablePrisma.accountRequest = origAccountRequest;
+      mutablePrisma.$transaction = origTransaction;
+    }
+  });
+
+  after(async () => {
+    if (INTEGRATION_DATABASE_URL) {
+      await prisma.$disconnect();
+    }
+  });
+
+  it(
+    "prevents duplicate PENDING_APPROVAL AccountRequest rows on concurrent createUser calls against PostgreSQL",
+    { skip: SKIP_DB },
+    async () => {
+      const suffix = randomUUID().slice(0, 8);
+      const phoneDigits = Array.from(randomUUID().replaceAll("-", ""), (ch) =>
+        Number.parseInt(ch, 16) % 10,
+      ).join("");
+      const phone = `0${phoneDigits.slice(0, 10)}`;
+      const branch = await prisma.branch.create({
+        data: { id: randomUUID(), name: `Concurrent Branch ${suffix}` },
+      });
+      const job = await prisma.job.create({
+        data: { id: randomUUID(), name: `Concurrent Job ${suffix}` },
+      });
+
+      try {
+        const payload = {
+          name: "Concurrent DB Student",
+          phone,
+          password: "Password123!",
+          gender: "FEMALE",
+          branchId: branch.id,
+          jobId: job.id,
+        };
+
+        const results = await Promise.allSettled([createUser(payload), createUser(payload)]);
+        const fulfilled = results.filter((r) => r.status === "fulfilled");
+        const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected");
+
+        assert.equal(fulfilled.length, 1);
+        assert.equal(rejected.length, 1);
+        assert.ok(rejected[0].reason instanceof AppError);
+        assert.equal(rejected[0].reason.status, 409);
+        assert.equal(rejected[0].reason.code, "ACCOUNT_ALREADY_EXISTS");
+
+        const count = await prisma.accountRequest.count({
+          where: { phone, status: "PENDING_APPROVAL" },
+        });
+        assert.equal(count, 1);
+      } finally {
+        await prisma.accountRequest.deleteMany({ where: { phone } });
+        await prisma.branch.deleteMany({ where: { id: branch.id } });
+        await prisma.job.deleteMany({ where: { id: job.id } });
+      }
+    },
+  );
 });

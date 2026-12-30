@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
@@ -6,21 +6,17 @@ import {
   api,
   normalizeEgyptianPhoneInput,
   normalizePasswordInput,
+  stripInvisibleChars,
 } from '../../services/api/client';
 import logo from '../../assets/pharmacy-logo.jpeg';
 import type { Gender, ReferenceItem } from '../../types';
 
 export default function CreateAccountPage() {
   const navigate = useNavigate();
-  const [form, setForm] = useState({
-    name: '',
-    phone: '',
-    jobId: '',
-    branchId: '',
-    gender: '' as Gender | '',
-    password: '',
-    confirmPassword: '',
-  });
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+  const confirmPasswordInputRef = useRef<HTMLInputElement>(null);
+  const [hasPassword, setHasPassword] = useState(false);
+  const [hasConfirmPassword, setHasConfirmPassword] = useState(false);
 
   const [branches, setBranches] = useState<ReferenceItem[]>([]);
   const [jobs, setJobs] = useState<ReferenceItem[]>([]);
@@ -32,10 +28,6 @@ export default function CreateAccountPage() {
   const [busy, setBusy] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-
-  const setField = (key: keyof typeof form, value: string) => {
-    setForm((current) => ({ ...current, [key]: value }));
-  };
 
   useEffect(() => {
     let cancelled = false;
@@ -70,33 +62,50 @@ export default function CreateAccountPage() {
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (busy) return;
+
+    // Inputs and selects are uncontrolled so React re-renders (e.g. directory
+    // load completion or show-password toggles) never overwrite browser-autofilled
+    // DOM values; read directly from FormData on submit.
+    const formData = new FormData(event.currentTarget);
+    const readFormField = (fieldName: string) => {
+      const value = formData.get(fieldName);
+      return typeof value === 'string' ? value : '';
+    };
+    const effectiveName = readFormField('name');
+    const effectivePhone = readFormField('phone');
+    const effectiveGender = readFormField('gender') as Gender | '';
+    const effectiveJobId = readFormField('job');
+    const effectiveBranchId = readFormField('branch');
+    const effectivePassword = readFormField('password');
+    const effectiveConfirmPassword = readFormField('confirmPassword');
+
     setBusy(true);
     setError('');
 
-    if (!form.branchId) {
+    if (!effectiveBranchId) {
       setError('يرجى اختيار فرعك.');
       setBusy(false);
       return;
     }
-    if (!form.jobId) {
+    if (!effectiveJobId) {
       setError('يرجى اختيار وظيفتك.');
       setBusy(false);
       return;
     }
-    if (!form.gender) {
+    if (!effectiveGender) {
       setError('يرجى اختيار النوع.');
       setBusy(false);
       return;
     }
-    const normalizedPhone = normalizeEgyptianPhoneInput(form.phone);
+    const normalizedPhone = normalizeEgyptianPhoneInput(effectivePhone);
     if (!/^0\d{10}$/.test(normalizedPhone)) {
       setError('يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.');
       setBusy(false);
       return;
     }
 
-    const normalizedPassword = normalizePasswordInput(form.password);
-    const normalizedConfirmPassword = normalizePasswordInput(form.confirmPassword);
+    const normalizedPassword = normalizePasswordInput(effectivePassword);
+    const normalizedConfirmPassword = normalizePasswordInput(effectiveConfirmPassword);
     if (normalizedPassword.length < 8 || normalizedPassword.length > 128) {
       setError('يجب ألا تقل كلمة المرور عن 8 أحرف.');
       setBusy(false);
@@ -110,11 +119,11 @@ export default function CreateAccountPage() {
 
     try {
       await api.register({
-        name: form.name.trim(),
+        name: effectiveName.trim(),
         phone: normalizedPhone,
-        gender: form.gender,
-        branchId: form.branchId,
-        jobId: form.jobId,
+        gender: effectiveGender,
+        branchId: effectiveBranchId,
+        jobId: effectiveJobId,
         password: normalizedPassword,
       });
       setCreatedPhone(normalizedPhone);
@@ -206,8 +215,7 @@ export default function CreateAccountPage() {
                   dir="auto"
                   autoComplete="name"
                   placeholder="اسمك بالكامل"
-                  value={form.name}
-                  onChange={(event) => setField('name', event.target.value)}
+                  defaultValue=""
                   required
                 />
               </div>
@@ -225,10 +233,19 @@ export default function CreateAccountPage() {
                   dir="auto"
                   autoComplete="username"
                   placeholder="01012345678"
-                  value={form.phone}
-                  onChange={(event) =>
-                    setField('phone', normalizeEgyptianPhoneInput(event.target.value))
-                  }
+                  defaultValue=""
+                  onChange={(event) => {
+                    const cleaned = stripInvisibleChars(event.target.value);
+                    if (cleaned !== event.target.value) {
+                      event.target.value = cleaned;
+                    }
+                  }}
+                  onBlur={(event) => {
+                    const normalized = normalizeEgyptianPhoneInput(event.target.value);
+                    if (/^0\d{10}$/.test(normalized) && normalized !== event.target.value) {
+                      event.target.value = normalized;
+                    }
+                  }}
                   required
                 />
               </div>
@@ -238,13 +255,7 @@ export default function CreateAccountPage() {
             <div className="form-field">
               <label htmlFor="gender">النوع</label>
               <div className="select-wrap">
-                <select
-                  id="gender"
-                  name="gender"
-                  value={form.gender}
-                  onChange={(event) => setField('gender', event.target.value)}
-                  required
-                >
+                <select id="gender" name="gender" defaultValue="" required>
                   <option value="" disabled>
                     اختر النوع
                   </option>
@@ -261,8 +272,7 @@ export default function CreateAccountPage() {
                 <select
                   id="job"
                   name="job"
-                  value={form.jobId}
-                  onChange={(event) => setField('jobId', event.target.value)}
+                  defaultValue=""
                   required
                   disabled={directoriesLoading || !!directoriesError || jobs.length === 0}
                 >
@@ -291,8 +301,7 @@ export default function CreateAccountPage() {
                 <select
                   id="branch"
                   name="branch"
-                  value={form.branchId}
-                  onChange={(event) => setField('branchId', event.target.value)}
+                  defaultValue=""
                   required
                   disabled={
                     directoriesLoading || !!directoriesError || branches.length === 0
@@ -323,10 +332,11 @@ export default function CreateAccountPage() {
               <div className="input-wrap has-eye">
                 <Icon name="lock" />
                 <input
+                  ref={passwordInputRef}
                   id="create-password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  dir={form.password ? 'ltr' : undefined}
+                  dir={hasPassword || passwordInputRef.current?.value ? 'ltr' : undefined}
                   autoComplete="new-password"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -334,8 +344,8 @@ export default function CreateAccountPage() {
                   placeholder="8 أحرف على الأقل"
                   minLength={8}
                   maxLength={128}
-                  value={form.password}
-                  onChange={(event) => setField('password', event.target.value)}
+                  defaultValue=""
+                  onChange={(event) => setHasPassword(Boolean(event.currentTarget.value))}
                   required
                 />
                 <button
@@ -354,10 +364,15 @@ export default function CreateAccountPage() {
               <div className="input-wrap has-eye">
                 <Icon name="lock" />
                 <input
+                  ref={confirmPasswordInputRef}
                   id="confirm-create-password"
                   name="confirmPassword"
                   type={showConfirmPassword ? 'text' : 'password'}
-                  dir={form.confirmPassword ? 'ltr' : undefined}
+                  dir={
+                    hasConfirmPassword || confirmPasswordInputRef.current?.value
+                      ? 'ltr'
+                      : undefined
+                  }
                   autoComplete="new-password"
                   autoCapitalize="none"
                   autoCorrect="off"
@@ -365,8 +380,8 @@ export default function CreateAccountPage() {
                   placeholder="أعد كتابة كلمة المرور"
                   minLength={8}
                   maxLength={128}
-                  value={form.confirmPassword}
-                  onChange={(event) => setField('confirmPassword', event.target.value)}
+                  defaultValue=""
+                  onChange={(event) => setHasConfirmPassword(Boolean(event.currentTarget.value))}
                   required
                 />
                 <button

@@ -56,6 +56,9 @@ const PUBLIC_AUTH_PATHS = new Set([
   '/auth/login',
   '/auth/forgot-password',
   '/auth/reset-password',
+  '/users',
+  '/reference-data/branches',
+  '/reference-data/jobs',
 ]);
 
 export function getToken() {
@@ -83,23 +86,18 @@ export function toAsciiDigits(raw: string): string {
 }
 
 /**
- * Normalizes an Egyptian mobile input while typing or pasting: strips invisible
- * BiDi marks, converts Arabic-Indic/Persian digits, unwraps +20/0020 prefixes,
- * and caps at 11 digits.
+ * Normalizes a complete Egyptian mobile input on blur/submit: strips invisible
+ * BiDi marks, converts Arabic-Indic/Persian digits, unwraps +20/0020/20 prefixes
+ * into canonical 11-digit local 01XXXXXXXXX form, and preserves longer/malformed
+ * inputs instead of silently truncating typos or stripping stray letters.
  */
 export function normalizeEgyptianPhoneInput(raw: string): string {
   const compact = toAsciiDigits(stripInvisibleChars(raw)).replace(/[\s\-().]/g, '');
-  const egyptPrefix = /^(?:\+20|0020)(0?1\d{0,9})$/.exec(compact);
+  const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
   if (egyptPrefix) {
-    const local = egyptPrefix[1].startsWith('0') ? egyptPrefix[1] : `0${egyptPrefix[1]}`;
-    return local.slice(0, 11);
+    return egyptPrefix[1].startsWith('0') ? egyptPrefix[1] : `0${egyptPrefix[1]}`;
   }
-  const bare20Prefix = /^20(0?1\d{9})$/.exec(compact);
-  if (bare20Prefix) {
-    const local = bare20Prefix[1].startsWith('0') ? bare20Prefix[1] : `0${bare20Prefix[1]}`;
-    return local.slice(0, 11);
-  }
-  return compact.replace(/\D/g, '').slice(0, 11);
+  return compact;
 }
 
 /**
@@ -129,7 +127,7 @@ export function normalizeLoginIdentifier(
       : `0${egyptPrefix[1]}`
     : compact;
 
-  return /^\d+$/.test(normalized)
+  return /^\+?\d+$/.test(normalized)
     ? { phone: normalized }
     : { email: trimmed.toLowerCase() };
 }
@@ -151,7 +149,8 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   // would overwrite it and the server could not parse the body.
   const isFormData = options.body instanceof FormData;
   const currentToken = getToken();
-  const shouldAttachAuth = Boolean(currentToken) && !PUBLIC_AUTH_PATHS.has(path);
+  const pathname = path.split('?')[0];
+  const shouldAttachAuth = Boolean(currentToken) && !PUBLIC_AUTH_PATHS.has(pathname);
 
   const response = await fetch(`${API_URL}${path}`, {
     ...options,
@@ -180,7 +179,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
       response.status === 401 &&
       currentToken &&
       getToken() === currentToken &&
-      path !== '/auth/login'
+      pathname !== '/auth/login'
     ) {
       clearToken();
       notifyUnauthorized();

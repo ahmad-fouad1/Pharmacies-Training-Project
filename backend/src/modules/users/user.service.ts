@@ -94,27 +94,47 @@ export async function createUser(input: unknown) {
 
   const passwordHash = await hashPassword(password);
 
-  const request = await prisma.accountRequest.create({
-    data: {
-      id: randomUUID(),
-      name,
-      phone,
-      gender: gender as Gender,
-      branchId,
-      jobId,
-      status: "PENDING_APPROVAL",
-      passwordHash,
-    },
-    select: {
-      id: true,
-      name: true,
-      phone: true,
-      gender: true,
-      status: true,
-      requestedAt: true,
-      branch: { select: { id: true, name: true } },
-      job: { select: { id: true, name: true } },
-    },
+  const request = await prisma.$transaction(async (tx) => {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${phone}))`;
+
+    const [txExistingUser, txPendingRequest] = await Promise.all([
+      tx.user.findUnique({ where: { phone }, select: { id: true } }),
+      tx.accountRequest.findFirst({
+        where: { phone, status: "PENDING_APPROVAL" },
+        select: { id: true },
+      }),
+    ]);
+
+    if (txExistingUser || txPendingRequest) {
+      throw new AppError(
+        409,
+        "ACCOUNT_ALREADY_EXISTS",
+        "An account with this phone number already exists, or a signup request with it is already pending.",
+      );
+    }
+
+    return tx.accountRequest.create({
+      data: {
+        id: randomUUID(),
+        name,
+        phone,
+        gender: gender as Gender,
+        branchId,
+        jobId,
+        status: "PENDING_APPROVAL",
+        passwordHash,
+      },
+      select: {
+        id: true,
+        name: true,
+        phone: true,
+        gender: true,
+        status: true,
+        requestedAt: true,
+        branch: { select: { id: true, name: true } },
+        job: { select: { id: true, name: true } },
+      },
+    });
   });
 
   return { request };

@@ -53,13 +53,20 @@ export async function listAccountRequests(filter: AccountRequestFilterQuery) {
 export async function previewAccountRequestAutoAssign(id: string) {
   const request = await prisma.accountRequest.findUnique({
     where: { id },
-    select: { id: true, name: true, gender: true, jobId: true },
+    select: { id: true, name: true, gender: true, jobId: true, status: true },
   });
   if (!request) {
     throw new AppError(
       404,
       "ACCOUNT_REQUEST_NOT_FOUND",
       "The requested account request was not found.",
+    );
+  }
+  if (request.status !== "PENDING_APPROVAL") {
+    throw new AppError(
+      409,
+      "ACCOUNT_REQUEST_NOT_PENDING",
+      `This account request is ${request.status}, so it cannot be previewed.`,
     );
   }
 

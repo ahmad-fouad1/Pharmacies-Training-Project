@@ -67,6 +67,20 @@ describe('normalizeLoginIdentifier & input canonicalization', () => {
     expect(normalizeEgyptianPhoneInput('٠١٠١٢٣٤٥٦٧٨')).toBe('01012345678');
     expect(normalizeEgyptianPhoneInput('\u202A+20 101 234 5678\u202C')).toBe('01012345678');
     expect(normalizeEgyptianPhoneInput('00201012345678')).toBe('01012345678');
+    expect(normalizeEgyptianPhoneInput('+2001088889999')).toBe('01088889999');
+    expect(normalizeEgyptianPhoneInput('2001033334444')).toBe('01033334444');
+  });
+
+  it('preserves >11-digit typos and stray letters instead of silently truncating or stripping them', () => {
+    expect(normalizeEgyptianPhoneInput('010123456789')).toBe('010123456789');
+    expect(normalizeEgyptianPhoneInput('+2010123456789')).toBe('+2010123456789');
+    expect(normalizeEgyptianPhoneInput('01012345678a')).toBe('01012345678a');
+    expect(normalizeEgyptianPhoneInput('010abc12345678')).toBe('010abc12345678');
+  });
+
+  it('classifies malformed +-prefixed digits as phone rather than email', () => {
+    expect(normalizeLoginIdentifier('+20101234567')).toEqual({ phone: '+20101234567' });
+    expect(normalizeLoginIdentifier('+20 101 234 567')).toEqual({ phone: '+20101234567' });
   });
 
   it('canonicalizes password input across BiDi marks, outer whitespace, and Arabic-Indic digits', () => {
@@ -176,6 +190,33 @@ describe('API client auth error handling', () => {
     await api.login('01012345678', 'password123');
     const [, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+  });
+
+  it('does not attach stale Authorization header to public signup or reference endpoints', async () => {
+    setToken('stale-jwt');
+    const fetchMock = vi.fn().mockImplementation(async () =>
+      new Response(JSON.stringify({ branches: [], jobs: [], message: 'ok' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    globalThis.fetch = fetchMock;
+
+    await api.listBranches();
+    await api.listJobs();
+    await api.register({
+      name: 'Ali',
+      phone: '01012345678',
+      gender: 'MALE',
+      branchId: 'b1',
+      jobId: 'j1',
+      password: 'Password123',
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    for (const [, init] of fetchMock.mock.calls as Array<[string, RequestInit]>) {
+      expect((init.headers as Record<string, string>).Authorization).toBeUndefined();
+    }
   });
 });
 
@@ -296,6 +337,65 @@ describe('SignInPage DOM autofill sync & repeated sign-in lifecycle', () => {
     });
     expect(getToken()).toBe('jwt-token');
   });
+
+  it('preserves native browser-autofilled credentials on SignInPage across re-renders (showPassword toggle / editing identifier)', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          accessToken: 'jwt-token',
+          tokenType: 'Bearer',
+          expiresIn: '1d',
+          user: {
+            id: 'u1',
+            name: 'Sara',
+            phone: '01012345678',
+            email: null,
+            gender: 'FEMALE',
+            role: 'STUDENT',
+            status: 'ACTIVE',
+            branchId: 'b1',
+            jobId: 'j1',
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/login']}>
+        <AuthProvider>
+          <Routes>
+            <Route path="/login" element={<SignInPage />} />
+            <Route path="/me" element={<div>student-portal</div>} />
+          </Routes>
+        </AuthProvider>
+      </MemoryRouter>,
+    );
+
+    const form = document.querySelector('form.auth-form') as HTMLFormElement;
+    const idInput = form.elements.namedItem('identifier') as HTMLInputElement;
+    const pwInput = form.elements.namedItem('password') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      idInput,
+      '01012345678',
+    );
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(
+      pwInput,
+      'MyPass123',
+    );
+
+    // Toggling password visibility triggers a React re-render before submit.
+    fireEvent.click(screen.getByLabelText('إظهار كلمة المرور'));
+    expect(idInput.value).toBe('01012345678');
+    expect(pwInput.value).toBe('MyPass123');
+
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(screen.getByText('student-portal')).toBeInTheDocument();
+    });
+  });
 });
 
 describe('CreateAccountPage password confirmation & canonical registration', () => {
@@ -367,6 +467,283 @@ describe('CreateAccountPage password confirmation & canonical registration', () 
     ) as [string, RequestInit];
     expect(JSON.parse(registerCall[1].body as string)).toMatchObject({
       phone: '01012345678',
+      password: 'Pass1234',
+    });
+  });
+
+  it.each([
+    { typed: '+2001088889999', expected: '01088889999' },
+    { typed: '2001033334444', expected: '01033334444' },
+  ])(
+    'allows typing $typed keystroke-by-keystroke and submits canonical $expected',
+    async ({ typed, expected }) => {
+      const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+        if (url.endsWith('/reference-data/branches')) {
+          return new Response(JSON.stringify({ branches: [{ id: 'b1', name: 'الادارة' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/reference-data/jobs')) {
+          return new Response(JSON.stringify({ jobs: [{ id: 'j1', name: 'Pharmacist' }] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ message: 'ok' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      });
+      globalThis.fetch = fetchMock;
+
+      render(
+        <MemoryRouter initialEntries={['/create-account']}>
+          <CreateAccountPage />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('الفرع')).not.toBeDisabled();
+      });
+
+      fireEvent.change(screen.getByLabelText('الاسم بالكامل'), { target: { value: 'سارة علي' } });
+      const phoneInput = screen.getByLabelText('رقم الهاتف') as HTMLInputElement;
+      for (let i = 1; i <= typed.length; i++) {
+        fireEvent.change(phoneInput, { target: { value: typed.slice(0, i) } });
+      }
+      expect(phoneInput.value).toBe(typed);
+      fireEvent.blur(phoneInput);
+      expect(phoneInput.value).toBe(expected);
+
+      fireEvent.change(screen.getByLabelText('النوع'), { target: { value: 'FEMALE' } });
+      fireEvent.change(screen.getByLabelText('الوظيفة'), { target: { value: 'j1' } });
+      fireEvent.change(screen.getByLabelText('الفرع'), { target: { value: 'b1' } });
+      fireEvent.change(screen.getByLabelText('كلمة المرور'), { target: { value: 'Pass1234' } });
+      fireEvent.change(screen.getByLabelText('تأكيد كلمة المرور'), {
+        target: { value: 'Pass1234' },
+      });
+      fireEvent.click(screen.getByRole('checkbox'));
+      fireEvent.submit(document.querySelector('form.create-form')!);
+
+      await waitFor(() => {
+        expect(screen.getByText(/تم إنشاء الطلب/)).toBeInTheDocument();
+      });
+
+      const registerCall = fetchMock.mock.calls.find(([url]) =>
+        (url as string).endsWith('/users'),
+      ) as [string, RequestInit];
+      expect(JSON.parse(registerCall[1].body as string)).toMatchObject({
+        phone: expected,
+      });
+    },
+  );
+
+  it('rejects a 12-digit local phone typo instead of truncating to 11 digits', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/reference-data/branches')) {
+        return new Response(JSON.stringify({ branches: [{ id: 'b1', name: 'الادارة' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/reference-data/jobs')) {
+        return new Response(JSON.stringify({ jobs: [{ id: 'j1', name: 'Pharmacist' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ message: 'ok' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/create-account']}>
+        <CreateAccountPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('الفرع')).not.toBeDisabled();
+    });
+
+    const phoneInput = screen.getByLabelText('رقم الهاتف') as HTMLInputElement;
+    fireEvent.change(screen.getByLabelText('الاسم بالكامل'), { target: { value: 'أحمد علي' } });
+    fireEvent.change(phoneInput, { target: { value: '010123456789' } });
+    fireEvent.blur(phoneInput);
+    expect(phoneInput.value).toBe('010123456789');
+
+    fireEvent.change(screen.getByLabelText('النوع'), { target: { value: 'MALE' } });
+    fireEvent.change(screen.getByLabelText('الوظيفة'), { target: { value: 'j1' } });
+    fireEvent.change(screen.getByLabelText('الفرع'), { target: { value: 'b1' } });
+    fireEvent.change(screen.getByLabelText('كلمة المرور'), { target: { value: 'Pass1234' } });
+    fireEvent.change(screen.getByLabelText('تأكيد كلمة المرور'), {
+      target: { value: 'Pass1234' },
+    });
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.submit(document.querySelector('form.create-form')!);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert').textContent).toContain(
+        'يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.',
+      );
+    });
+    expect(fetchMock.mock.calls.some(([url]) => (url as string).endsWith('/users'))).toBe(false);
+  });
+
+  it('submits native browser-autofilled DOM values on CreateAccountPage without React onChange', async () => {
+    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
+      if (url.endsWith('/reference-data/branches')) {
+        return new Response(JSON.stringify({ branches: [{ id: 'b1', name: 'الادارة' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (url.endsWith('/reference-data/jobs')) {
+        return new Response(JSON.stringify({ jobs: [{ id: 'j1', name: 'Pharmacist' }] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(JSON.stringify({ message: 'ok' }), {
+        status: 201,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    });
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/create-account']}>
+        <CreateAccountPage />
+      </MemoryRouter>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('الفرع')).not.toBeDisabled();
+    });
+
+    const form = document.querySelector('form.create-form') as HTMLFormElement;
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    };
+    const setSelectValue = (el: HTMLSelectElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value);
+    };
+
+    setInputValue(form.elements.namedItem('name') as HTMLInputElement, 'منى حسن');
+    setInputValue(form.elements.namedItem('phone') as HTMLInputElement, '01077778888');
+    setSelectValue(form.elements.namedItem('gender') as HTMLSelectElement, 'FEMALE');
+    setSelectValue(form.elements.namedItem('job') as HTMLSelectElement, 'j1');
+    setSelectValue(form.elements.namedItem('branch') as HTMLSelectElement, 'b1');
+    setInputValue(form.elements.namedItem('password') as HTMLInputElement, 'Pass1234');
+    setInputValue(form.elements.namedItem('confirmPassword') as HTMLInputElement, 'Pass1234');
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(screen.getByText(/تم إنشاء الطلب/)).toBeInTheDocument();
+    });
+
+    const registerCall = fetchMock.mock.calls.find(([url]) =>
+      (url as string).endsWith('/users'),
+    ) as [string, RequestInit];
+    expect(JSON.parse(registerCall[1].body as string)).toEqual({
+      name: 'منى حسن',
+      phone: '01077778888',
+      gender: 'FEMALE',
+      branchId: 'b1',
+      jobId: 'j1',
+      password: 'Pass1234',
+    });
+  });
+
+  it('preserves native browser-autofilled values on CreateAccountPage across re-renders (directory load & single-field edits)', async () => {
+    let resolveBranches!: (res: Response) => void;
+    let resolveJobs!: (res: Response) => void;
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith('/reference-data/branches')) {
+        return new Promise<Response>((resolve) => {
+          resolveBranches = resolve;
+        });
+      }
+      if (url.endsWith('/reference-data/jobs')) {
+        return new Promise<Response>((resolve) => {
+          resolveJobs = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ message: 'ok' }), {
+          status: 201,
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      );
+    });
+    globalThis.fetch = fetchMock;
+
+    render(
+      <MemoryRouter initialEntries={['/create-account']}>
+        <CreateAccountPage />
+      </MemoryRouter>,
+    );
+
+    const form = document.querySelector('form.create-form') as HTMLFormElement;
+    const setInputValue = (el: HTMLInputElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+    };
+    const setSelectValue = (el: HTMLSelectElement, value: string) => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(el, value);
+    };
+
+    // Browser autofills credentials before reference directories finish loading.
+    setInputValue(form.elements.namedItem('name') as HTMLInputElement, 'سلمى أحمد');
+    setInputValue(form.elements.namedItem('phone') as HTMLInputElement, '01077778888');
+    setInputValue(form.elements.namedItem('password') as HTMLInputElement, 'Pass1234');
+    setInputValue(form.elements.namedItem('confirmPassword') as HTMLInputElement, 'Pass1234');
+
+    resolveBranches(
+      new Response(JSON.stringify({ branches: [{ id: 'b1', name: 'الادارة' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    resolveJobs(
+      new Response(JSON.stringify({ jobs: [{ id: 'j1', name: 'Pharmacist' }] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+    await waitFor(() => {
+      expect(screen.getByLabelText('الفرع')).not.toBeDisabled();
+    });
+
+    // Selecting remaining dropdowns (or autofilling them + editing one field) must not wipe earlier autofilled fields.
+    setSelectValue(form.elements.namedItem('gender') as HTMLSelectElement, 'FEMALE');
+    setSelectValue(form.elements.namedItem('job') as HTMLSelectElement, 'j1');
+    setSelectValue(form.elements.namedItem('branch') as HTMLSelectElement, 'b1');
+    fireEvent.change(screen.getByLabelText('الاسم بالكامل'), {
+      target: { value: 'سلمى أحمد علي' },
+    });
+
+    fireEvent.click(screen.getByRole('checkbox'));
+    fireEvent.submit(form);
+
+    await waitFor(() => {
+      expect(screen.getByText(/تم إنشاء الطلب/)).toBeInTheDocument();
+    });
+
+    const registerCall = fetchMock.mock.calls.find(([url]) =>
+      (url as string).endsWith('/users'),
+    ) as [string, RequestInit];
+    expect(JSON.parse(registerCall[1].body as string)).toEqual({
+      name: 'سلمى أحمد علي',
+      phone: '01077778888',
+      gender: 'FEMALE',
+      branchId: 'b1',
+      jobId: 'j1',
       password: 'Pass1234',
     });
   });

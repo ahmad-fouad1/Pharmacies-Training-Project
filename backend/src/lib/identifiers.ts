@@ -50,11 +50,11 @@ export function normalizeLoginInput(input: {
   }
 
   if (rawEmail) {
-    // Older or un-normalized clients can misclassify a copied phone number
-    // wrapped in Unicode BiDi marks as an email field when no '@' is present.
+    // Older or un-normalized clients can misclassify a copied or malformed phone number
+    // (including +-prefixed numbers or BiDi-wrapped digits) as an email field when no '@' is present.
     if (!rawEmail.includes("@")) {
       const candidatePhone = normalizePhone(rawEmail);
-      if (/^\d+$/.test(candidatePhone)) {
+      if (/^\+?\d+$/.test(candidatePhone)) {
         return { phone: candidatePhone, email: "" };
       }
     }

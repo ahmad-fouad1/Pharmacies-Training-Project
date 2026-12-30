@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useRef, useState, type FormEvent } from 'react';
 import { Link, Navigate, useNavigate } from 'react-router-dom';
 
 import { Icon } from '../../components/ui/Icons';
@@ -8,8 +8,8 @@ import logo from '../../assets/pharmacy-logo.jpeg';
 export default function SignInPage() {
   const { user, loading, login } = useAuth();
   const navigate = useNavigate();
-  const [identifier, setIdentifier] = useState('');
-  const [password, setPassword] = useState('');
+  const passwordInputRef = useRef<HTMLInputElement>(null);
+  const [hasPassword, setHasPassword] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -22,25 +22,17 @@ export default function SignInPage() {
     event.preventDefault();
     if (busy || loading) return;
 
-    // Browser autofill and mobile password managers can populate DOM inputs
-    // without dispatching a synthetic event React tracks; prefer any non-empty
-    // DOM value that diverged from React state so saved credentials submit cleanly.
+    // Inputs are uncontrolled so React re-renders (e.g. toggling showPassword)
+    // never overwrite browser-autofilled DOM values; read directly from FormData.
     const formData = new FormData(event.currentTarget);
-    const domIdentifier =
+    const effectiveIdentifier =
       typeof formData.get('identifier') === 'string'
         ? (formData.get('identifier') as string)
         : '';
-    const domPassword =
+    const effectivePassword =
       typeof formData.get('password') === 'string'
         ? (formData.get('password') as string)
         : '';
-    const effectiveIdentifier =
-      domIdentifier && domIdentifier !== identifier ? domIdentifier : identifier;
-    const effectivePassword =
-      domPassword && domPassword !== password ? domPassword : password;
-
-    if (effectiveIdentifier !== identifier) setIdentifier(effectiveIdentifier);
-    if (effectivePassword !== password) setPassword(effectivePassword);
 
     setBusy(true);
     setError('');
@@ -90,8 +82,7 @@ export default function SignInPage() {
                   autoCorrect="off"
                   spellCheck={false}
                   placeholder="you@pharmacy.com أو 01012345678"
-                  value={identifier}
-                  onChange={(event) => setIdentifier(event.target.value)}
+                  defaultValue=""
                   required
                 />
               </div>
@@ -107,17 +98,18 @@ export default function SignInPage() {
               <div className="input-wrap has-eye">
                 <Icon name="lock" />
                 <input
+                  ref={passwordInputRef}
                   id="password"
                   name="password"
                   type={showPassword ? 'text' : 'password'}
-                  dir={password ? 'ltr' : undefined}
+                  dir={hasPassword || passwordInputRef.current?.value ? 'ltr' : undefined}
                   autoComplete="current-password"
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck={false}
                   placeholder="أدخل كلمة المرور"
-                  value={password}
-                  onChange={(event) => setPassword(event.target.value)}
+                  defaultValue=""
+                  onChange={(event) => setHasPassword(Boolean(event.currentTarget.value))}
                   required
                 />
                 <button
