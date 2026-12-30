@@ -36,11 +36,11 @@ export async function createUser(input: unknown) {
     throw new AppError(400, "VALIDATION_ERROR", "Name is required.");
   }
 
-  if (!/^0\d{10}$/.test(phone)) {
+  if (!phone || phone.length > 255) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
-      "Phone number must contain exactly 11 digits and start with 0.",
+      "Phone or account identifier is required.",
     );
   }
 
@@ -71,9 +71,17 @@ export async function createUser(input: unknown) {
   const [branch, job, existingUser, pendingRequest] = await Promise.all([
     prisma.branch.findUnique({ where: { id: branchId }, select: { id: true } }),
     prisma.job.findUnique({ where: { id: jobId }, select: { id: true } }),
-    prisma.user.findUnique({ where: { phone }, select: { id: true } }),
+    prisma.user.findFirst({
+      where: {
+        OR: [
+          { phone: { equals: phone, mode: "insensitive" } },
+          { email: { equals: phone, mode: "insensitive" } },
+        ],
+      },
+      select: { id: true },
+    }),
     prisma.accountRequest.findFirst({
-      where: { phone, status: "PENDING_APPROVAL" },
+      where: { phone: { equals: phone, mode: "insensitive" }, status: "PENDING_APPROVAL" },
       select: { id: true },
     }),
   ]);
@@ -93,14 +101,23 @@ export async function createUser(input: unknown) {
   }
 
   const passwordHash = await hashPassword(password);
+  const lockKey = phone.toLowerCase();
 
   const request = await prisma.$transaction(async (tx) => {
-    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${phone}))`;
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
     const [txExistingUser, txPendingRequest] = await Promise.all([
-      tx.user.findUnique({ where: { phone }, select: { id: true } }),
+      tx.user.findFirst({
+        where: {
+          OR: [
+            { phone: { equals: phone, mode: "insensitive" } },
+            { email: { equals: phone, mode: "insensitive" } },
+          ],
+        },
+        select: { id: true },
+      }),
       tx.accountRequest.findFirst({
-        where: { phone, status: "PENDING_APPROVAL" },
+        where: { phone: { equals: phone, mode: "insensitive" }, status: "PENDING_APPROVAL" },
         select: { id: true },
       }),
     ]);

@@ -31,66 +31,39 @@ function AuthProbe() {
 }
 
 describe('normalizeLoginIdentifier & input canonicalization', () => {
-  it('handles plain phone numbers', () => {
-    expect(normalizeLoginIdentifier('01012345678')).toEqual({ phone: '01012345678' });
+  it('handles plain phone numbers, emails, and arbitrary text identifiers', () => {
+    expect(normalizeLoginIdentifier('01012345678')).toEqual({ identifier: '01012345678' });
+    expect(normalizeLoginIdentifier('010123456789')).toEqual({ identifier: '010123456789' });
+    expect(normalizeLoginIdentifier('ahmed_user')).toEqual({ identifier: 'ahmed_user' });
+    expect(normalizeLoginIdentifier('  Admin@Pharmacy.COM ')).toEqual({
+      identifier: 'Admin@Pharmacy.COM',
+    });
   });
 
-  it('strips spaces, dashes, and parentheses from phones', () => {
-    expect(normalizeLoginIdentifier(' 010-1234 5678 ')).toEqual({ phone: '01012345678' });
-    expect(normalizeLoginIdentifier('(010) 1234-5678')).toEqual({ phone: '01012345678' });
-  });
-
-  it('strips invisible WhatsApp/Contacts BiDi marks so phones are not misclassified as emails', () => {
+  it('strips invisible WhatsApp/Contacts BiDi marks and converts Arabic-Indic/Persian digits', () => {
     expect(normalizeLoginIdentifier('\u202A01012345678\u202C')).toEqual({
-      phone: '01012345678',
+      identifier: '01012345678',
     });
     expect(normalizeLoginIdentifier('\u200E+20 101 234 5678\u200F')).toEqual({
-      phone: '01012345678',
+      identifier: '+20 101 234 5678',
     });
     expect(normalizeLoginIdentifier('\u2066admin@pharmacy.com\u2069')).toEqual({
-      email: 'admin@pharmacy.com',
+      identifier: 'admin@pharmacy.com',
     });
+    expect(normalizeLoginIdentifier('٠١٠١٢٣٤٥٦٧٨')).toEqual({ identifier: '01012345678' });
+    expect(normalizeLoginIdentifier('۰۱۰۱۲۳۴۵۶۷۸')).toEqual({ identifier: '01012345678' });
   });
 
-  it('normalizes Egyptian country code prefixes', () => {
-    expect(normalizeLoginIdentifier('+201012345678')).toEqual({ phone: '01012345678' });
-    expect(normalizeLoginIdentifier('0020 101 234 5678')).toEqual({ phone: '01012345678' });
-    expect(normalizeLoginIdentifier('+20 01012345678')).toEqual({ phone: '01012345678' });
-  });
-
-  it('converts Arabic-Indic and Persian digits', () => {
-    expect(normalizeLoginIdentifier('٠١٠١٢٣٤٥٦٧٨')).toEqual({ phone: '01012345678' });
-    expect(normalizeLoginIdentifier('۰۱۰۱۲۳۴۵۶۷۸')).toEqual({ phone: '01012345678' });
-  });
-
-  it('normalizes signup phone input across Arabic digits, BiDi marks, and +20 prefixes', () => {
+  it('cleans signup identifier input without forcing 11-digit Egyptian phone rewriting', () => {
     expect(normalizeEgyptianPhoneInput('٠١٠١٢٣٤٥٦٧٨')).toBe('01012345678');
-    expect(normalizeEgyptianPhoneInput('\u202A+20 101 234 5678\u202C')).toBe('01012345678');
-    expect(normalizeEgyptianPhoneInput('00201012345678')).toBe('01012345678');
-    expect(normalizeEgyptianPhoneInput('+2001088889999')).toBe('01088889999');
-    expect(normalizeEgyptianPhoneInput('2001033334444')).toBe('01033334444');
-  });
-
-  it('preserves >11-digit typos and stray letters instead of silently truncating or stripping them', () => {
+    expect(normalizeEgyptianPhoneInput('\u202A+20 101 234 5678\u202C')).toBe('+20 101 234 5678');
     expect(normalizeEgyptianPhoneInput('010123456789')).toBe('010123456789');
-    expect(normalizeEgyptianPhoneInput('+2010123456789')).toBe('+2010123456789');
-    expect(normalizeEgyptianPhoneInput('01012345678a')).toBe('01012345678a');
-    expect(normalizeEgyptianPhoneInput('010abc12345678')).toBe('010abc12345678');
-  });
-
-  it('classifies malformed +-prefixed digits as phone rather than email', () => {
-    expect(normalizeLoginIdentifier('+20101234567')).toEqual({ phone: '+20101234567' });
-    expect(normalizeLoginIdentifier('+20 101 234 567')).toEqual({ phone: '+20101234567' });
+    expect(normalizeEgyptianPhoneInput('sara.test@pharmacy.com')).toBe('sara.test@pharmacy.com');
+    expect(normalizeEgyptianPhoneInput('  ahmed_user  ')).toBe('ahmed_user');
   });
 
   it('canonicalizes password input across BiDi marks, outer whitespace, and Arabic-Indic digits', () => {
     expect(normalizePasswordInput(' \u200EPass١٢٣٤\u200E ')).toBe('Pass1234');
-  });
-
-  it('lowercases email addresses', () => {
-    expect(normalizeLoginIdentifier('  Admin@Pharmacy.COM ')).toEqual({
-      email: 'admin@pharmacy.com',
-    });
   });
 });
 
@@ -235,10 +208,10 @@ describe('SignInPage DOM autofill sync & repeated sign-in lifecycle', () => {
   it('submits native browser-autofilled DOM values and supports repeated login -> logout -> login', async () => {
     const fetchMock = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
       const body = JSON.parse((init?.body as string) ?? '{}') as {
-        phone?: string;
+        identifier?: string;
         password?: string;
       };
-      if (body.phone === '01012345678' && body.password === 'MyPass123') {
+      if (body.identifier === '01012345678' && body.password === 'MyPass123') {
         return new Response(
           JSON.stringify({
             accessToken: 'jwt-token',
@@ -437,7 +410,9 @@ describe('CreateAccountPage password confirmation & canonical registration', () 
     });
 
     fireEvent.change(screen.getByLabelText('الاسم بالكامل'), { target: { value: 'أحمد محمد' } });
-    fireEvent.change(screen.getByLabelText('رقم الهاتف'), { target: { value: '٠١٠١٢٣٤٥٦٧٨' } });
+    fireEvent.change(screen.getByLabelText('رقم الهاتف أو البريد الإلكتروني'), {
+      target: { value: '٠١٠١٢٣٤٥٦٧٨' },
+    });
     fireEvent.change(screen.getByLabelText('النوع'), { target: { value: 'MALE' } });
     fireEvent.change(screen.getByLabelText('الوظيفة'), { target: { value: 'j1' } });
     fireEvent.change(screen.getByLabelText('الفرع'), { target: { value: 'b1' } });
@@ -472,10 +447,12 @@ describe('CreateAccountPage password confirmation & canonical registration', () 
   });
 
   it.each([
-    { typed: '+2001088889999', expected: '01088889999' },
-    { typed: '2001033334444', expected: '01033334444' },
+    { typed: 'sara.test@pharmacy.com', expected: 'sara.test@pharmacy.com' },
+    { typed: '010123456789', expected: '010123456789' },
+    { typed: 'ahmed_user', expected: 'ahmed_user' },
+    { typed: '+2001088889999', expected: '+2001088889999' },
   ])(
-    'allows typing $typed keystroke-by-keystroke and submits canonical $expected',
+    'accepts arbitrary text/email/phone identifier $typed without 11-digit restriction',
     async ({ typed, expected }) => {
       const fetchMock = vi.fn().mockImplementation(async (url: string) => {
         if (url.endsWith('/reference-data/branches')) {
@@ -508,13 +485,9 @@ describe('CreateAccountPage password confirmation & canonical registration', () 
       });
 
       fireEvent.change(screen.getByLabelText('الاسم بالكامل'), { target: { value: 'سارة علي' } });
-      const phoneInput = screen.getByLabelText('رقم الهاتف') as HTMLInputElement;
-      for (let i = 1; i <= typed.length; i++) {
-        fireEvent.change(phoneInput, { target: { value: typed.slice(0, i) } });
-      }
+      const phoneInput = screen.getByLabelText('رقم الهاتف أو البريد الإلكتروني') as HTMLInputElement;
+      fireEvent.change(phoneInput, { target: { value: typed } });
       expect(phoneInput.value).toBe(typed);
-      fireEvent.blur(phoneInput);
-      expect(phoneInput.value).toBe(expected);
 
       fireEvent.change(screen.getByLabelText('النوع'), { target: { value: 'FEMALE' } });
       fireEvent.change(screen.getByLabelText('الوظيفة'), { target: { value: 'j1' } });
@@ -538,61 +511,6 @@ describe('CreateAccountPage password confirmation & canonical registration', () 
       });
     },
   );
-
-  it('rejects a 12-digit local phone typo instead of truncating to 11 digits', async () => {
-    const fetchMock = vi.fn().mockImplementation(async (url: string) => {
-      if (url.endsWith('/reference-data/branches')) {
-        return new Response(JSON.stringify({ branches: [{ id: 'b1', name: 'الادارة' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      if (url.endsWith('/reference-data/jobs')) {
-        return new Response(JSON.stringify({ jobs: [{ id: 'j1', name: 'Pharmacist' }] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' },
-        });
-      }
-      return new Response(JSON.stringify({ message: 'ok' }), {
-        status: 201,
-        headers: { 'Content-Type': 'application/json' },
-      });
-    });
-    globalThis.fetch = fetchMock;
-
-    render(
-      <MemoryRouter initialEntries={['/create-account']}>
-        <CreateAccountPage />
-      </MemoryRouter>,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByLabelText('الفرع')).not.toBeDisabled();
-    });
-
-    const phoneInput = screen.getByLabelText('رقم الهاتف') as HTMLInputElement;
-    fireEvent.change(screen.getByLabelText('الاسم بالكامل'), { target: { value: 'أحمد علي' } });
-    fireEvent.change(phoneInput, { target: { value: '010123456789' } });
-    fireEvent.blur(phoneInput);
-    expect(phoneInput.value).toBe('010123456789');
-
-    fireEvent.change(screen.getByLabelText('النوع'), { target: { value: 'MALE' } });
-    fireEvent.change(screen.getByLabelText('الوظيفة'), { target: { value: 'j1' } });
-    fireEvent.change(screen.getByLabelText('الفرع'), { target: { value: 'b1' } });
-    fireEvent.change(screen.getByLabelText('كلمة المرور'), { target: { value: 'Pass1234' } });
-    fireEvent.change(screen.getByLabelText('تأكيد كلمة المرور'), {
-      target: { value: 'Pass1234' },
-    });
-    fireEvent.click(screen.getByRole('checkbox'));
-    fireEvent.submit(document.querySelector('form.create-form')!);
-
-    await waitFor(() => {
-      expect(screen.getByRole('alert').textContent).toContain(
-        'يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.',
-      );
-    });
-    expect(fetchMock.mock.calls.some(([url]) => (url as string).endsWith('/users'))).toBe(false);
-  });
 
   it('submits native browser-autofilled DOM values on CreateAccountPage without React onChange', async () => {
     const fetchMock = vi.fn().mockImplementation(async (url: string) => {

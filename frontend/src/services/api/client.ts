@@ -86,18 +86,11 @@ export function toAsciiDigits(raw: string): string {
 }
 
 /**
- * Normalizes a complete Egyptian mobile input on blur/submit: strips invisible
- * BiDi marks, converts Arabic-Indic/Persian digits, unwraps +20/0020/20 prefixes
- * into canonical 11-digit local 01XXXXXXXXX form, and preserves longer/malformed
- * inputs instead of silently truncating typos or stripping stray letters.
+ * Cleans an account identifier (phone number, email, or plain text) by stripping
+ * invisible BiDi marks, converting Arabic-Indic/Persian digits to ASCII, and trimming.
  */
 export function normalizeEgyptianPhoneInput(raw: string): string {
-  const compact = toAsciiDigits(stripInvisibleChars(raw)).replace(/[\s\-().]/g, '');
-  const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
-  if (egyptPrefix) {
-    return egyptPrefix[1].startsWith('0') ? egyptPrefix[1] : `0${egyptPrefix[1]}`;
-  }
-  return compact;
+  return toAsciiDigits(stripInvisibleChars(raw)).trim();
 }
 
 /**
@@ -109,27 +102,8 @@ export function normalizePasswordInput(raw: string): string {
   return toAsciiDigits(stripInvisibleChars(raw.normalize('NFC'))).trim();
 }
 
-export function normalizeLoginIdentifier(
-  raw: string,
-): { phone: string } | { email: string } {
-  const trimmed = stripInvisibleChars(raw).trim();
-  if (trimmed.includes('@')) {
-    return { email: trimmed.toLowerCase() };
-  }
-
-  const asciiDigits = toAsciiDigits(trimmed);
-  const compact = asciiDigits.replace(/[\s\-().]/g, '');
-
-  const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
-  const normalized = egyptPrefix
-    ? egyptPrefix[1].startsWith('0')
-      ? egyptPrefix[1]
-      : `0${egyptPrefix[1]}`
-    : compact;
-
-  return /^\+?\d+$/.test(normalized)
-    ? { phone: normalized }
-    : { email: trimmed.toLowerCase() };
+export function normalizeLoginIdentifier(raw: string): { identifier: string } {
+  return { identifier: toAsciiDigits(stripInvisibleChars(raw)).trim() };
 }
 
 export class ApiError extends Error {

@@ -16,17 +16,13 @@ export function toArabicIndicDigits(value: string): string {
   );
 }
 
-export function normalizePhone(raw: unknown): string {
+export function normalizeIdentifier(raw: unknown): string {
   if (typeof raw !== "string") return "";
-  const cleaned = toAsciiDigits(stripInvisibleChars(raw)).trim();
-  if (!cleaned) return "";
+  return toAsciiDigits(stripInvisibleChars(raw)).trim();
+}
 
-  const compact = cleaned.replace(/[\s\-().]/g, "");
-  const egyptPrefix = /^(?:\+20|0020|20)(0?1\d{9})$/.exec(compact);
-  if (egyptPrefix) {
-    return egyptPrefix[1].startsWith("0") ? egyptPrefix[1] : `0${egyptPrefix[1]}`;
-  }
-  return compact;
+export function normalizePhone(raw: unknown): string {
+  return normalizeIdentifier(raw);
 }
 
 export function normalizeEmail(raw: unknown): string {
@@ -35,31 +31,20 @@ export function normalizeEmail(raw: unknown): string {
 }
 
 export function normalizeLoginInput(input: {
+  identifier?: unknown;
   phone?: unknown;
   email?: unknown;
-}): { phone: string; email: string } {
-  const rawPhone = typeof input.phone === "string" ? stripInvisibleChars(input.phone).trim() : "";
-  const rawEmail = typeof input.email === "string" ? stripInvisibleChars(input.email).trim() : "";
+}): { identifier: string; phone: string; email: string } {
+  const rawIdentifier =
+    typeof input.identifier === "string" ? normalizeIdentifier(input.identifier) : "";
+  const rawPhone =
+    typeof input.phone === "string" ? normalizePhone(input.phone) : "";
+  const rawEmail =
+    typeof input.email === "string" ? normalizeEmail(input.email) : "";
 
-  if (rawPhone && rawEmail) {
-    return { phone: normalizePhone(rawPhone), email: normalizeEmail(rawEmail) };
-  }
-
-  if (rawPhone) {
-    return { phone: normalizePhone(rawPhone), email: "" };
-  }
-
-  if (rawEmail) {
-    // Older or un-normalized clients can misclassify a copied or malformed phone number
-    // (including +-prefixed numbers or BiDi-wrapped digits) as an email field when no '@' is present.
-    if (!rawEmail.includes("@")) {
-      const candidatePhone = normalizePhone(rawEmail);
-      if (/^\+?\d+$/.test(candidatePhone)) {
-        return { phone: candidatePhone, email: "" };
-      }
-    }
-    return { phone: "", email: normalizeEmail(rawEmail) };
-  }
-
-  return { phone: "", email: "" };
+  return {
+    identifier: rawIdentifier || rawPhone || rawEmail,
+    phone: rawPhone,
+    email: rawEmail,
+  };
 }

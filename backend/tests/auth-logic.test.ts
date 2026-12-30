@@ -51,37 +51,42 @@ describe("JWT helpers", () => {
   });
 });
 
-describe("Identifier normalization (WhatsApp BiDi marks, Arabic digits, prefixes)", () => {
-  it("normalizes Egyptian phones with BiDi marks, spaces, +20/+200/200 prefixes, and Arabic/Persian digits", () => {
+describe("Identifier normalization (plain text, emails, arbitrary phones, BiDi marks, Arabic digits)", () => {
+  it("preserves plain text, emails, and arbitrary phone formats while stripping BiDi marks and converting Arabic/Persian digits", () => {
     assert.equal(normalizePhone("\u202A01012345678\u202C"), "01012345678");
-    assert.equal(normalizePhone("\u200E+20 101-234-5678\u200F"), "01012345678");
-    assert.equal(normalizePhone("+2001012345678"), "01012345678");
-    assert.equal(normalizePhone("2001012345678"), "01012345678");
-    assert.equal(normalizePhone("002001012345678"), "01012345678");
-    assert.equal(normalizePhone("٠٠٢٠ ١٠١ ٢٣٤ ٥٦٧٨"), "01012345678");
+    assert.equal(normalizePhone("\u200E+20 101-234-5678\u200F"), "+20 101-234-5678");
+    assert.equal(normalizePhone("+2001012345678"), "+2001012345678");
+    assert.equal(normalizePhone("010123456789"), "010123456789");
+    assert.equal(normalizePhone("user@pharmacy.com"), "user@pharmacy.com");
+    assert.equal(normalizePhone("ahmed_user"), "ahmed_user");
+    assert.equal(normalizePhone("٠١٠١٢٣٤٥٦٧٨"), "01012345678");
     assert.equal(normalizePhone("۰۱۰۱۲۳۴۵۶۷۸"), "01012345678");
   });
 
-  it("rescues phone numbers and classifies malformed +-prefixed numbers as phone instead of email", () => {
+  it("extracts login identifier from identifier, phone, or email without guessing or rewriting format", () => {
+    assert.deepEqual(
+      normalizeLoginInput({ identifier: "\u202A01012345678\u202C" }),
+      { identifier: "01012345678", phone: "", email: "" },
+    );
+    assert.deepEqual(
+      normalizeLoginInput({ identifier: "  Admin@Pharmacy.COM  " }),
+      { identifier: "Admin@Pharmacy.COM", phone: "", email: "" },
+    );
+    assert.deepEqual(
+      normalizeLoginInput({ identifier: "ahmed_user" }),
+      { identifier: "ahmed_user", phone: "", email: "" },
+    );
     assert.deepEqual(
       normalizeLoginInput({ email: "\u202A01012345678\u202C" }),
-      { phone: "01012345678", email: "" },
+      { identifier: "01012345678", phone: "", email: "01012345678" },
     );
     assert.deepEqual(
-      normalizeLoginInput({ email: "+20101234567" }),
-      { phone: "+20101234567", email: "" },
-    );
-    assert.deepEqual(
-      normalizeLoginInput({ email: " +20 101-234-567 " }),
-      { phone: "+20101234567", email: "" },
-    );
-    assert.deepEqual(
-      normalizeLoginInput({ email: "\u200E+2001012345678\u200E" }),
-      { phone: "01012345678", email: "" },
+      normalizeLoginInput({ phone: "+20101234567" }),
+      { identifier: "+20101234567", phone: "+20101234567", email: "" },
     );
     assert.deepEqual(
       normalizeLoginInput({ email: "  \u200EAdmin@Pharmacy.COM\u200E " }),
-      { phone: "", email: "admin@pharmacy.com" },
+      { identifier: "admin@pharmacy.com", phone: "", email: "admin@pharmacy.com" },
     );
     assert.equal(normalizeEmail("\u2068USER@Example.com\u2069"), "user@example.com");
   });
@@ -138,11 +143,12 @@ describe("Password canonicalization and repeated login fallback verification", (
   });
 });
 
-describe("Auth password validation", () => {
-  it("rejects malformed +-prefixed phone login inputs with phone VALIDATION_ERROR", async () => {
+describe("Auth password & identifier validation", () => {
+  it("rejects empty or whitespace-only login identifiers", async () => {
     for (const payload of [
-      { email: "+20101234567", password: "TestPass123!" },
-      { phone: "+20101234567", password: "TestPass123!" },
+      { identifier: "   ", password: "TestPass123!" },
+      { phone: "", password: "TestPass123!" },
+      { email: "\u200E  \u200F", password: "TestPass123!" },
     ]) {
       await assert.rejects(
         () => login(payload),
@@ -150,10 +156,44 @@ describe("Auth password validation", () => {
           assert.ok(error instanceof AppError);
           assert.equal(error.status, 400);
           assert.equal(error.code, "VALIDATION_ERROR");
-          assert.equal(
-            error.message,
-            "Phone number must contain exactly 11 digits and start with 0.",
-          );
+          assert.equal(error.message, "Identifier and password are required.");
+          return true;
+        },
+      );
+    }
+  });
+
+  it("rejects empty or whitespace-only signup identifiers and accepts plain text, email, and non-11-digit identifiers", async () => {
+    const base = {
+      name: "Test User",
+      password: "Password123!",
+      gender: "MALE",
+      branchId: "branch-1",
+      jobId: "job-1",
+    };
+
+    for (const badIdentifier of ["", "   ", "\u200E\u200F", "a".repeat(256)]) {
+      await assert.rejects(
+        () => createUser({ ...base, phone: badIdentifier }),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 400);
+          assert.equal(error.code, "VALIDATION_ERROR");
+          assert.equal(error.message, "Phone or account identifier is required.");
+          return true;
+        },
+      );
+    }
+
+    // Valid non-11-digit identifiers pass identifier validation (fail later on invalid password)
+    for (const validIdentifier of ["new.user@company.com", "010123456789", "ahmed_user", "+2010123"]) {
+      await assert.rejects(
+        () => createUser({ ...base, phone: validIdentifier, password: "short" }),
+        (error: unknown) => {
+          assert.ok(error instanceof AppError);
+          assert.equal(error.status, 400);
+          assert.equal(error.code, "VALIDATION_ERROR");
+          assert.equal(error.message, "Password must be between 8 and 128 characters long.");
           return true;
         },
       );
@@ -328,7 +368,7 @@ describe("Concurrent createUser deduplication", () => {
 
     mutablePrisma.branch = { findUnique: async () => ({ id: "branch-1" }) };
     mutablePrisma.job = { findUnique: async () => ({ id: "job-1" }) };
-    mutablePrisma.user = { findUnique: async () => null };
+    mutablePrisma.user = { findFirst: async () => null };
     mutablePrisma.accountRequest = { findFirst: async () => pendingRow };
     mutablePrisma.$transaction = async (callback: (tx: unknown) => Promise<unknown>) => {
       let releaseLock!: () => void;
@@ -348,7 +388,7 @@ describe("Concurrent createUser deduplication", () => {
           return 0;
         },
         user: {
-          findUnique: async () => null,
+          findFirst: async () => null,
         },
         accountRequest: {
           findFirst: async () => pendingRow,

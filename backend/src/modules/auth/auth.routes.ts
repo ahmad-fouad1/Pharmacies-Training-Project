@@ -28,10 +28,10 @@ const loginRateLimit = rateLimit({
   keyGenerator: (req) => {
     const ipKey = ipKeyGenerator(req.ip ?? "127.0.0.1");
     if (req.body && typeof req.body === "object" && !Array.isArray(req.body)) {
-      const { phone, email } = normalizeLoginInput(
-        req.body as { phone?: unknown; email?: unknown },
+      const { identifier } = normalizeLoginInput(
+        req.body as { identifier?: unknown; phone?: unknown; email?: unknown },
       );
-      const target = phone || email;
+      const target = identifier.toLowerCase();
       if (target) return `${ipKey}:${target}`;
     }
     return ipKey;

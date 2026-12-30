@@ -40,15 +40,23 @@ export async function login(input: unknown) {
     throw new AppError(400, "VALIDATION_ERROR", "Request body must be an object.");
   }
 
-  const { phone, email } = normalizeLoginInput(input);
+  const { identifier } = normalizeLoginInput(input);
   const rawPassword = typeof input.password === "string" ? input.password : "";
   const normalizedPassword = normalizePasswordForStorage(rawPassword);
 
-  if ((!phone && !email) || (phone && email) || !normalizedPassword) {
+  if (!identifier || !normalizedPassword) {
     throw new AppError(
       400,
       "VALIDATION_ERROR",
-      "Provide either phone or email together with password.",
+      "Identifier and password are required.",
+    );
+  }
+
+  if (identifier.length > 255) {
+    throw new AppError(
+      400,
+      "VALIDATION_ERROR",
+      "Identifier must not exceed 255 characters.",
     );
   }
 
@@ -60,26 +68,17 @@ export async function login(input: unknown) {
     );
   }
 
-  if (phone && !/^0\d{10}$/.test(phone)) {
-    throw new AppError(
-      400,
-      "VALIDATION_ERROR",
-      "Phone number must contain exactly 11 digits and start with 0.",
-    );
-  }
-
-  if (email && !isValidEmail(email)) {
-    throw new AppError(400, "VALIDATION_ERROR", "A valid email address is required.");
-  }
-
-  const user = phone
-    ? await prisma.user.findUnique({ where: { phone } })
-    : await prisma.user.findFirst({
-        where: { email: { equals: email, mode: "insensitive" } },
-      });
+  const user = await prisma.user.findFirst({
+    where: {
+      OR: [
+        { phone: { equals: identifier, mode: "insensitive" } },
+        { email: { equals: identifier, mode: "insensitive" } },
+      ],
+    },
+  });
 
   // Always run a bcrypt comparison. Skipping it for unknown accounts would make
-  // those responses measurably faster and leak which phone numbers are registered.
+  // those responses measurably faster and leak which identifiers are registered.
   const verification = await verifyPasswordWithFallback(
     rawPassword,
     user?.passwordHash ?? DUMMY_PASSWORD_HASH,
@@ -88,16 +87,16 @@ export async function login(input: unknown) {
   // Keep the failure message generic so account existence is not exposed.
   if (!user || !verification.matched) {
     if (env.NODE_ENV !== "test") {
-      const identifier = phone || email;
       const rawIdentifier =
-        typeof input.phone === "string"
-          ? input.phone
-          : typeof input.email === "string"
-            ? input.email
-            : "";
+        typeof input.identifier === "string"
+          ? input.identifier
+          : typeof input.phone === "string"
+            ? input.phone
+            : typeof input.email === "string"
+              ? input.email
+              : "";
       console.warn("[auth:login] failed", {
         reason: !user ? "USER_NOT_FOUND" : "PASSWORD_MISMATCH",
-        loginType: phone ? "phone" : "email",
         identifier,
         userFound: Boolean(user),
         userId: user?.id ?? null,
@@ -123,8 +122,7 @@ export async function login(input: unknown) {
         reason: "ACCOUNT_NOT_ACTIVE",
         userId: user.id,
         userStatus: user.status,
-        loginType: phone ? "phone" : "email",
-        identifier: phone || email,
+        identifier,
       });
     }
     throw new AppError(

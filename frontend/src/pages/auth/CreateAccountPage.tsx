@@ -98,8 +98,8 @@ export default function CreateAccountPage() {
       return;
     }
     const normalizedPhone = normalizeEgyptianPhoneInput(effectivePhone);
-    if (!/^0\d{10}$/.test(normalizedPhone)) {
-      setError('يجب أن يتكون رقم الهاتف من 11 رقمًا بالضبط وأن يبدأ بـ 0.');
+    if (!normalizedPhone) {
+      setError('يرجى إدخال رقم الهاتف أو البريد الإلكتروني.');
       setBusy(false);
       return;
     }
@@ -222,17 +222,19 @@ export default function CreateAccountPage() {
             </div>
 
             <div className="form-field">
-              <label htmlFor="phone">رقم الهاتف</label>
+              <label htmlFor="phone">رقم الهاتف أو البريد الإلكتروني</label>
               <div className="input-wrap">
                 <Icon name="phone" />
                 <input
                   id="phone"
                   name="phone"
-                  type="tel"
-                  inputMode="tel"
+                  type="text"
                   dir="auto"
                   autoComplete="username"
-                  placeholder="01012345678"
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder="you@pharmacy.com أو 01012345678 أو اسم مستخدم"
                   defaultValue=""
                   onChange={(event) => {
                     const cleaned = stripInvisibleChars(event.target.value);
@@ -240,16 +242,10 @@ export default function CreateAccountPage() {
                       event.target.value = cleaned;
                     }
                   }}
-                  onBlur={(event) => {
-                    const normalized = normalizeEgyptianPhoneInput(event.target.value);
-                    if (/^0\d{10}$/.test(normalized) && normalized !== event.target.value) {
-                      event.target.value = normalized;
-                    }
-                  }}
                   required
                 />
               </div>
-              <small className="field-hint">11 رقمًا تبدأ بـ 0 — يُستخدم لتسجيل الدخول.</small>
+              <small className="field-hint">يُستخدم لتسجيل الدخول (رقم هاتف أو بريد إلكتروني أو نص عادي).</small>
             </div>
 
             <div className="form-field">
